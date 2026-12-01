@@ -10,13 +10,19 @@
       "name": "host-asan",
       "inherits": "host",
       "binaryDir": "${sourceDir}/build/host-asan",
-      "cacheVariables": { "RTOS_HOST_SANITIZERS": "ON", "CMAKE_CXX_COMPILER": "clang++" }
+      "cacheVariables": { "RTOS_HOST_SANITIZERS": "ON", "CMAKE_CXX_COMPILER": "clang++-20", "CMAKE_C_COMPILER": "clang-20" }
     },
     {
       "name": "host-gcc-asan",
       "inherits": "host",
       "binaryDir": "${sourceDir}/build/host-gcc-asan",
-      "cacheVariables": { "RTOS_HOST_SANITIZERS": "ON", "CMAKE_CXX_COMPILER": "g++" }
+      "cacheVariables": { "RTOS_HOST_SANITIZERS": "ON", "CMAKE_CXX_COMPILER": "g++-14", "CMAKE_C_COMPILER": "gcc-14" }
+    },
+    {
+      "name": "host-gcc",
+      "inherits": "host",
+      "binaryDir": "${sourceDir}/build/host-gcc",
+      "cacheVariables": { "CMAKE_CXX_COMPILER": "g++-14", "CMAKE_C_COMPILER": "gcc-14" }
     },
     {
       "name": "host-valgrind",
@@ -136,7 +142,9 @@
       "generator": "Ninja",
       "binaryDir": "${sourceDir}/build/host",
       "cacheVariables": {
-        "CMAKE_BUILD_TYPE": "Debug"
+        "CMAKE_BUILD_TYPE": "Debug",
+        "CMAKE_CXX_COMPILER": "clang++-20",
+        "CMAKE_C_COMPILER": "clang-20"
       }
     },
     {
@@ -306,6 +314,7 @@
   "buildPresets": [
     { "name": "host-asan", "configurePreset": "host-asan" },
     { "name": "host-gcc-asan", "configurePreset": "host-gcc-asan" },
+    { "name": "host-gcc", "configurePreset": "host-gcc" },
     { "name": "host-valgrind", "configurePreset": "host-valgrind" },
     { "name": "arm-stress-wrap", "configurePreset": "arm-stress-wrap" },
     { "name": "arm-stress-fast", "configurePreset": "arm-stress-fast" },
@@ -362,6 +371,7 @@
   "testPresets": [
     { "name": "host-asan", "configurePreset": "host-asan", "output": { "outputOnFailure": true } },
     { "name": "host-gcc-asan", "configurePreset": "host-gcc-asan", "output": { "outputOnFailure": true } },
+    { "name": "host-gcc", "configurePreset": "host-gcc", "output": { "outputOnFailure": true } },
     { "name": "host-valgrind", "configurePreset": "host-valgrind", "filter": { "include": { "label": "memcheck" } }, "output": { "outputOnFailure": true } },
     {
       "name": "host",

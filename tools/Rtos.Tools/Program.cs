@@ -108,9 +108,15 @@ internal static class Program
         Directory.CreateDirectory(directory);
         bool arm=architecture=="qemu-mps2-m3";
         if(!arm&&architecture!="riscue")throw new ArgumentException("Unsupported static-contract architecture");
-        string[] isa=arm?["-mcpu=cortex-m3","-mthumb","-mfloat-abi=soft"]:
-            ["-march=rv32im_zicsr", "-mabi=ilp32", "-mno-relax", "-msmall-data-limit=0"];
-        string[] flags = [..isa,
+        bool isClang = Path.GetFileName(cxx).Contains("clang", StringComparison.OrdinalIgnoreCase);
+        string[] isa = arm
+            ? (isClang
+                ? ["--target=thumbv7m-none-eabi", "-mcpu=cortex-m3", "-mthumb", "-mfloat-abi=soft", "-fuse-ld=lld-20"]
+                : ["-mcpu=cortex-m3", "-mthumb", "-mfloat-abi=soft"])
+            : (isClang
+                ? ["--target=riscv32-unknown-elf", "-march=rv32im_zicsr", "-mabi=ilp32", "-mcmodel=medlow", "-mno-relax", "-fuse-ld=lld-20"]
+                : ["-march=rv32im_zicsr", "-mabi=ilp32", "-mno-relax", "-msmall-data-limit=0"]);
+        string[] flags = [..isa, "-std=c++26",
             "-ffreestanding", "-fno-builtin", "-fno-exceptions", "-fno-rtti", "-nostdlib",
             "-ffunction-sections", "-fdata-sections",arm?"-Wl,--gc-sections":"-Wl,--gc-sections,--no-relax",
             "-T" + Path.Combine(root, "ports",arm?"arm-mps2":"riscue", "link.ld")];

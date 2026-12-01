@@ -29,7 +29,8 @@ struct WorkQueueStats {
 /** @brief Boot-static workqueue with ISR submission and optional delayed execution. */
 template<size_t MaxItems>
 class WorkQueue {
-    static_assert(MaxItems >= 1u && MaxItems <= 128u, "MaxItems must be 1..128");
+    static_assert(MaxItems >= 1uz && MaxItems <= 128uz,
+                  cpp26::format_range_error("WorkQueue::MaxItems", MaxItems, 1uz, 128uz));
     WorkItem items_[MaxItems]{};
     bool occupied_[MaxItems]{};
     size_t count_{};
@@ -40,7 +41,7 @@ class WorkQueue {
 
     Result enqueue_locked(const WorkItem& item, detail::Critical& lock) {
         if (!item.handler) return Result::invalid;
-        for (size_t i = 0; i < MaxItems; ++i) {
+        for (size_t i = 0uz; i < MaxItems; ++i) {
             if (!occupied_[i]) {
                 items_[i] = item;
                 occupied_[i] = true;
@@ -53,14 +54,14 @@ class WorkQueue {
                 return Result::ok;
             }
         }
-        if (drops_ != UINT32_MAX) ++drops_;
+        cpp26::sat_inc(drops_);
         return Result::full;
     }
 
 public:
     constexpr WorkQueue() = default;
-    WorkQueue(const WorkQueue&) = delete;
-    WorkQueue& operator=(const WorkQueue&) = delete;
+    WorkQueue(const WorkQueue&) RTOS_DELETE("WorkQueue owns a static WaitQueue and cannot be copied");
+    WorkQueue& operator=(const WorkQueue&) RTOS_DELETE("WorkQueue owns a static WaitQueue and cannot be assigned");
 
     Result submit(WorkHandler handler, void* context = nullptr) {
         detail::Critical lock;
@@ -133,15 +134,16 @@ public:
  */
 template<size_t Participants>
 class Barrier {
-    static_assert(Participants >= 1u && Participants <= 64u, "Participants must be 1..64");
+    static_assert(Participants >= 1uz && Participants <= 64uz,
+                  cpp26::format_range_error("Barrier::Participants", Participants, 1uz, 64uz));
     size_t arrived_{};
     uint32_t generation_{};
     detail::WaitQueue waiters_;
 
 public:
     constexpr Barrier() = default;
-    Barrier(const Barrier&) = delete;
-    Barrier& operator=(const Barrier&) = delete;
+    Barrier(const Barrier&) RTOS_DELETE("Barrier owns a static WaitQueue and cannot be copied");
+    Barrier& operator=(const Barrier&) RTOS_DELETE("Barrier owns a static WaitQueue and cannot be assigned");
 
     Result wait(Tick timeout = MaxWait) {
         detail::Critical lock;

@@ -11,7 +11,6 @@ constexpr uint16_t em_arm = 40u;
 constexpr uint16_t em_riscv = 243u;
 
 constexpr uint32_t sht_null = 0u;
-constexpr uint32_t sht_progbits = 1u;
 constexpr uint32_t sht_symtab = 2u;
 constexpr uint32_t sht_strtab = 3u;
 constexpr uint32_t sht_rela = 4u;

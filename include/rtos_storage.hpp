@@ -83,6 +83,79 @@ uint32_t crc32c(const void* data, size_t bytes);
 void hamming256_encode(const uint8_t data[256], uint8_t ecc[3]);
 EccStatus hamming256_correct(uint8_t data[256], const uint8_t stored_ecc[3]);
 
+/// C++23/26 stateless functor using `static operator()` (P1169R4) over Span<const uint8_t>.
+struct Crc32C {
+    [[nodiscard]] static uint32_t operator()(cpp26::Span<const uint8_t> bytes) noexcept {
+        return crc32c(bytes.data(), bytes.size());
+    }
+};
+
+/// 3-byte Hamming-256 SECDED code value suitable for constexpr compile-time verification.
+struct Hamming256Code {
+    uint8_t bytes[3]{};
+    constexpr bool operator==(const Hamming256Code&) const noexcept = default;
+};
+
+/// C++23/26 stateless constexpr Hamming-256 encoder/corrector using `static operator()`.
+struct Hamming256Codec {
+    static constexpr uint32_t parity8(uint8_t v) noexcept {
+        v ^= static_cast<uint8_t>(v >> 4);
+        v ^= static_cast<uint8_t>(v >> 2);
+        v ^= static_cast<uint8_t>(v >> 1);
+        return static_cast<uint32_t>(v & 1u);
+    }
+
+    [[nodiscard]] static constexpr Hamming256Code operator()(cpp26::Span<const uint8_t, 256uz> data) noexcept {
+        uint32_t p_odd_hi = 0u;
+        uint32_t p_even_hi = 0u;
+        uint8_t total_xor = 0u;
+        for (uint32_t byte_idx = 0u; byte_idx < 256u; ++byte_idx) {
+            const uint8_t b = data[byte_idx];
+            total_xor ^= b;
+            const uint32_t mask = 0u - parity8(b);
+            p_odd_hi ^= byte_idx & mask;
+            p_even_hi ^= ((~byte_idx) & 0xFFu) & mask;
+        }
+        const uint32_t p_odd = (p_odd_hi << 3) |
+                               (parity8(static_cast<uint8_t>(total_xor & 0xF0u)) << 2) |
+                               (parity8(static_cast<uint8_t>(total_xor & 0xCCu)) << 1) |
+                               parity8(static_cast<uint8_t>(total_xor & 0xAAu));
+        const uint32_t p_even = (p_even_hi << 3) |
+                                (parity8(static_cast<uint8_t>(total_xor & 0x0Fu)) << 2) |
+                                (parity8(static_cast<uint8_t>(total_xor & 0x33u)) << 1) |
+                                parity8(static_cast<uint8_t>(total_xor & 0x55u));
+        const uint32_t packed = (p_even & 0x7FFu) | ((p_odd & 0x7FFu) << 11);
+        return {{
+            static_cast<uint8_t>(packed & 0xFFu),
+            static_cast<uint8_t>((packed >> 8) & 0xFFu),
+            static_cast<uint8_t>((packed >> 16) & 0x3Fu)
+        }};
+    }
+
+    [[nodiscard]] static constexpr EccStatus correct(cpp26::Span<uint8_t, 256uz> data,
+                                                     Hamming256Code stored_ecc) noexcept {
+        const Hamming256Code calc = operator()(cpp26::Span<const uint8_t, 256uz>(data.data(), 256uz));
+        const uint32_t stored = static_cast<uint32_t>(stored_ecc.bytes[0]) |
+                                (static_cast<uint32_t>(stored_ecc.bytes[1]) << 8) |
+                                (static_cast<uint32_t>(stored_ecc.bytes[2] & 0x3Fu) << 16);
+        const uint32_t computed = static_cast<uint32_t>(calc.bytes[0]) |
+                                  (static_cast<uint32_t>(calc.bytes[1]) << 8) |
+                                  (static_cast<uint32_t>(calc.bytes[2] & 0x3Fu) << 16);
+        const uint32_t diff = stored ^ computed;
+        if (diff == 0u) return EccStatus::clean;
+        const uint32_t d_even = diff & 0x7FFu;
+        const uint32_t d_odd = (diff >> 11) & 0x7FFu;
+        if ((d_even ^ d_odd) == 0x7FFu) {
+            const uint32_t byte_idx = d_odd >> 3;
+            const uint32_t bit = d_odd & 7u;
+            data[byte_idx] ^= static_cast<uint8_t>(1u << bit);
+            return EccStatus::corrected_1bit;
+        }
+        if (__builtin_popcount(diff) == 1) return EccStatus::corrected_ecc_bit;
+        return EccStatus::uncorrectable_2bit;
+    }
+};
+
 // -----------------------------------------------------------------------------
 // Protocol Adapters for Serial NOR, Serial NAND, Parallel NAND, and Parallel NOR
 // -----------------------------------------------------------------------------
@@ -247,10 +320,14 @@ struct FsStats {
  */
 template<size_t MaxBlocks, size_t MaxFiles, size_t PageBytes>
 class JournalFs {
-    static_assert(MaxBlocks >= 3 && MaxBlocks <= 1024, "Need at least 3 blocks for atomic GC");
-    static_assert(MaxFiles >= 1 && MaxFiles <= 256, "MaxFiles must be 1..256");
-    static_assert(PageBytes >= 128 && PageBytes <= 4096 && (PageBytes % 64 == 0),
-                  "PageBytes must be 128..4096 and a multiple of 64");
+    static_assert(MaxBlocks >= 3uz && MaxBlocks <= 1024uz,
+                  cpp26::format_range_error("JournalFs::MaxBlocks", MaxBlocks, 3uz, 1024uz));
+    static_assert(MaxFiles >= 1uz && MaxFiles <= 256uz,
+                  cpp26::format_range_error("JournalFs::MaxFiles", MaxFiles, 1uz, 256uz));
+    static_assert(PageBytes >= 128uz && PageBytes <= 4096uz,
+                  cpp26::format_range_error("JournalFs::PageBytes", PageBytes, 128uz, 4096uz));
+    static_assert((PageBytes % 64uz) == 0uz,
+                  cpp26::format_alignment_error("JournalFs::PageBytes", PageBytes, 64uz));
 
     struct BlockMeta {
         uint32_t erase_count{};
@@ -628,8 +705,8 @@ class JournalFs {
 
 public:
     constexpr JournalFs() = default;
-    JournalFs(const JournalFs&) = delete;
-    JournalFs& operator=(const JournalFs&) = delete;
+    JournalFs(const JournalFs&) RTOS_DELETE("JournalFs owns flash controller state and cannot be copied");
+    JournalFs& operator=(const JournalFs&) RTOS_DELETE("JournalFs owns flash controller state and cannot be assigned");
 
     static constexpr size_t max_file_bytes() { return PageBytes - sizeof(RecordHeader); }
 
@@ -1111,6 +1188,41 @@ public:
             if (files_[id].present) ++s.live_files;
         }
         return s;
+    }
+
+    // -------------------------------------------------------------------------
+    // C++26 Freestanding Span & Monadic Expected<T, FsResult> APIs
+    // -------------------------------------------------------------------------
+
+    /// Mount and return current filesystem telemetry in a monadic Expected.
+    [[nodiscard]] cpp26::Expected<FsStats, FsResult> mount_expected(const FlashBackend& backend) {
+        const FsResult r = mount(backend);
+        if (r != FsResult::ok) return cpp26::unexpected(r);
+        return stats();
+    }
+
+    /// Write a file from a bounds-carried C++26 Span<const uint8_t>.
+    [[nodiscard]] cpp26::Expected<void, FsResult> write_file_expected(
+        uint32_t file_id, cpp26::Span<const uint8_t> data) {
+        const FsResult r = write_file(file_id, data.data(), data.size());
+        if (r != FsResult::ok) return cpp26::unexpected(r);
+        return {};
+    }
+
+    /// Read a file into a C++26 Span<uint8_t>, returning the exact populated subspan.
+    [[nodiscard]] cpp26::Expected<cpp26::Span<uint8_t>, FsResult> read_file_expected(
+        uint32_t file_id, cpp26::Span<uint8_t> out) {
+        size_t got = 0uz;
+        const FsResult r = read_file(file_id, out.data(), out.size(), got);
+        if (r != FsResult::ok) return cpp26::unexpected(r);
+        return out.first(got);
+    }
+
+    /// Delete a file, returning Expected<void, FsResult> for monadic chaining.
+    [[nodiscard]] cpp26::Expected<void, FsResult> delete_file_expected(uint32_t file_id) {
+        const FsResult r = delete_file(file_id);
+        if (r != FsResult::ok) return cpp26::unexpected(r);
+        return {};
     }
 };
 

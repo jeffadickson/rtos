@@ -15,7 +15,7 @@ Static Firmware Contract
   stacks, frames, globals, fixed records, AXI scratchpad, and window descriptors
   in fixed-capacity ``.bss`` arrays.
 * **Zero exceptions, zero RTTI, zero runtime constructors**: compiles cleanly
-  under ``-std=c++20 -ffreestanding -fno-exceptions -fno-rtti -fno-builtin``
+  under ``-std=c++26 -ffreestanding -fno-exceptions -fno-rtti -fno-builtin``
   and passes the ``Rtos.Tools`` forbidden-symbol and ``.init_array`` audit.
 * **Integer-only by default** (``CAMEO_EMBED_ENABLE_FLOAT=0``): zero ``double``
   operations and zero ``libm`` / soft-float footprint on RV32IM and ARM Cortex-M3.

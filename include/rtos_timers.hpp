@@ -15,7 +15,8 @@ using TimerCallback = void (*)(void*);
 
 template<size_t MaxTimers>
 class TimerTable {
-    static_assert(MaxTimers >= 1 && MaxTimers <= 64, "MaxTimers must be 1..64");
+    static_assert(MaxTimers >= 1uz && MaxTimers <= 64uz,
+                  cpp26::format_range_error("TimerTable::MaxTimers", MaxTimers, 1uz, 64uz));
     struct Slot {
         TimerCallback callback{};
         void* context{};
@@ -29,8 +30,8 @@ class TimerTable {
 
 public:
     constexpr TimerTable() = default;
-    TimerTable(const TimerTable&) = delete;
-    TimerTable& operator=(const TimerTable&) = delete;
+    TimerTable(const TimerTable&) RTOS_DELETE("TimerTable owns active kernel timer slots");
+    TimerTable& operator=(const TimerTable&) RTOS_DELETE("TimerTable owns active kernel timer slots");
 
     /** @brief Reserve a permanent timer handle in 0..MaxTimers-1. */
     bool create(size_t& handle, TimerCallback callback, void* context, Tick period, bool periodic) {

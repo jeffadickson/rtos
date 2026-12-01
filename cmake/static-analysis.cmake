@@ -1,6 +1,6 @@
 # Optional developer targets: never add analysis to ALL or firmware dependencies.
 find_program(NXR_CPPCHECK_EXECUTABLE NAMES cppcheck)
-find_program(NXR_CLANG_TIDY_EXECUTABLE NAMES clang-tidy clang-tidy-18)
+find_program(NXR_CLANG_TIDY_EXECUTABLE NAMES clang-tidy-20 clang-tidy clang-tidy-18)
 
 # Use only C++ translation units actually configured in this build. Headers are
 # reached through their includes; startup/context assembly is outside these tools.
@@ -30,7 +30,7 @@ if(CMAKE_GENERATOR MATCHES "Ninja|Makefiles")
       COMMAND ${NXR_CPPCHECK_EXECUTABLE}
         --project=${CMAKE_BINARY_DIR}/compile_commands.json
         --enable=warning,performance,portability --error-exitcode=1
-        --std=c++20 --inline-suppr --template=gcc
+        --std=c++23 --inline-suppr --template=gcc
         --suppressions-list=${CMAKE_SOURCE_DIR}/config/cppcheck-suppressions.txt
         ${nxr_cppcheck_target_args}
       WORKING_DIRECTORY ${CMAKE_SOURCE_DIR} USES_TERMINAL VERBATIM)
@@ -60,11 +60,11 @@ foreach(nxr_analyzer IN ITEMS cppcheck clang_tidy)
 endforeach()
 add_custom_target(cpp_analysis DEPENDS cppcheck clang_tidy)
 
-find_program(NXR_CLANG_EXECUTABLE NAMES clang++)
+find_program(NXR_CLANG_EXECUTABLE NAMES clang++-20 clang++)
 if(NXR_CLANG_EXECUTABLE)
   add_custom_target(static_analysis
     COMMAND ${NXR_CLANG_EXECUTABLE} --target=riscv32-unknown-elf -march=rv32im_zicsr -mabi=ilp32
-      -std=c++20 -ffreestanding -fno-exceptions -fno-rtti -I${CMAKE_SOURCE_DIR}/include -I${CMAKE_SOURCE_DIR}/src -I${CMAKE_SOURCE_DIR}/ports/riscue
+      -std=c++26 -ffreestanding -fno-exceptions -fno-rtti -I${CMAKE_SOURCE_DIR}/include -I${CMAKE_SOURCE_DIR}/src -I${CMAKE_SOURCE_DIR}/ports/riscue
       -DRTOS_MAX_THREADS=${RTOS_MAX_THREADS} -DRTOS_TICK_HZ=${RTOS_TICK_HZ}
       -DRTOS_IDLE_STACK_BYTES=${RTOS_IDLE_STACK_BYTES} -DRTOS_ROUND_ROBIN=$<BOOL:${RTOS_ROUND_ROBIN}>
       -DRTOS_METRICS=$<BOOL:${RTOS_METRICS}> -DRTOS_STACK_GUARD=$<BOOL:${RTOS_STACK_GUARD}>
@@ -73,14 +73,14 @@ if(NXR_CLANG_EXECUTABLE)
       ${CMAKE_SOURCE_DIR}/src/kernel.cpp ${CMAKE_SOURCE_DIR}/src/ethernet.cpp ${CMAKE_SOURCE_DIR}/src/memory.cpp
     VERBATIM)
 else()
-  add_custom_target(static_analysis COMMAND ${CMAKE_COMMAND} -E echo "Install Clang with RV32 support for static analysis."
+  add_custom_target(static_analysis COMMAND ${CMAKE_COMMAND} -E echo "Install Clang 20+ with RV32 support for static analysis."
     COMMAND ${CMAKE_COMMAND} -E false VERBATIM)
 endif()
 
 if(NXR_CLANG_EXECUTABLE)
   add_custom_target(sync_static_analysis
     COMMAND ${NXR_CLANG_EXECUTABLE} --target=riscv32-unknown-elf -march=rv32im_zicsr -mabi=ilp32
-      -std=c++20 -ffreestanding -fno-exceptions -fno-rtti -DRTOS_SYNC=1 -DRTOS_LOGGING=1
+      -std=c++26 -ffreestanding -fno-exceptions -fno-rtti -DRTOS_SYNC=1 -DRTOS_LOGGING=1
       -I${CMAKE_SOURCE_DIR}/include -I${CMAKE_SOURCE_DIR}/src -I${CMAKE_SOURCE_DIR}/ports/riscue
       --analyze -Xanalyzer -analyzer-output=text
       ${CMAKE_SOURCE_DIR}/src/kernel.cpp ${CMAKE_SOURCE_DIR}/src/sync.cpp

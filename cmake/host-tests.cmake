@@ -155,6 +155,16 @@ add_test(NAME parsers_fuzz COMMAND parsers_fuzz_test)
 set_tests_properties(parsers_fuzz PROPERTIES TIMEOUT 120)
 rtos_memcheck(parsers_fuzz_test parsers_fuzz)
 
+# ISO C++26 language & freestanding library feature verification suite.
+add_executable(cpp26_features_test tests/cpp26_features.cpp src/storage.cpp)
+target_include_directories(cpp26_features_test PRIVATE include src tests)
+target_compile_definitions(cpp26_features_test PRIVATE RTOS_SYNC=1 RTOS_STORAGE=1)
+target_link_libraries(cpp26_features_test PRIVATE rtos_sync_model)
+rtos_host_warnings(cpp26_features_test)
+add_test(NAME cpp26_features COMMAND cpp26_features_test)
+set_tests_properties(cpp26_features PROPERTIES TIMEOUT 60)
+rtos_memcheck(cpp26_features_test cpp26_features)
+
 find_program(NXR_DAFNY_EXECUTABLE NAMES dafny HINTS "$ENV{HOME}/.dotnet/tools")
 find_program(NXR_Z3_EXECUTABLE NAMES z3)
 if(NXR_DAFNY_EXECUTABLE AND NXR_Z3_EXECUTABLE AND NOT RTOS_HOST_SANITIZERS AND NOT RTOS_HOST_VALGRIND)
@@ -168,18 +178,21 @@ endif()
 
 find_program(NXR_VERILATOR_EXECUTABLE NAMES verilator)
 if(NXR_VERILATOR_EXECUTABLE AND NOT RTOS_HOST_SANITIZERS AND NOT RTOS_HOST_VALGRIND)
+  set(nxr_v_makeflags "CXX=${CMAKE_CXX_COMPILER} LINK=${CMAKE_CXX_COMPILER}")
   set(nxr_v_sched_dir "${CMAKE_BINARY_DIR}/verilator_hw_sched")
   set(nxr_v_sched_bin "${nxr_v_sched_dir}/Vnexrt_hw_sched")
   add_custom_command(
     OUTPUT "${nxr_v_sched_bin}"
     COMMAND ${NXR_VERILATOR_EXECUTABLE} -Wall --cc --exe --build -j 0
       --Mdir "${nxr_v_sched_dir}"
-      -CFLAGS "-std=c++20 -O2 -I${CMAKE_SOURCE_DIR}/include -I${CMAKE_SOURCE_DIR}/src -UNDEBUG"
+      -MAKEFLAGS "${nxr_v_makeflags}"
+      -CFLAGS "-std=c++26 -O2 -I${CMAKE_SOURCE_DIR}/include -I${CMAKE_SOURCE_DIR}/src -UNDEBUG"
       "${CMAKE_SOURCE_DIR}/rtl/nexrt_hw_sched.sv"
       "${CMAKE_SOURCE_DIR}/tests/hw_sched_verilator.cpp"
     DEPENDS "${CMAKE_SOURCE_DIR}/rtl/nexrt_hw_sched.sv"
             "${CMAKE_SOURCE_DIR}/tests/hw_sched_verilator.cpp"
             "${CMAKE_SOURCE_DIR}/include/rtos_hw_sched.hpp"
+            "${CMAKE_SOURCE_DIR}/include/rtos_cpp26.hpp"
     VERBATIM)
   add_custom_target(hw_sched_verilator_sim ALL DEPENDS "${nxr_v_sched_bin}")
   add_test(NAME hw_sched_verilator COMMAND "${nxr_v_sched_bin}")
@@ -191,7 +204,8 @@ if(NXR_VERILATOR_EXECUTABLE AND NOT RTOS_HOST_SANITIZERS AND NOT RTOS_HOST_VALGR
     OUTPUT "${nxr_v_rf_bin}"
     COMMAND ${NXR_VERILATOR_EXECUTABLE} -Wall --cc --exe --build -j 0
       --Mdir "${nxr_v_rf_dir}"
-      -CFLAGS "-std=c++20 -O2 -UNDEBUG"
+      -MAKEFLAGS "${nxr_v_makeflags}"
+      -CFLAGS "-std=c++26 -O2 -UNDEBUG"
       "${CMAKE_SOURCE_DIR}/rtl/riscue_banked_rf.sv"
       "${CMAKE_SOURCE_DIR}/tests/banked_rf_verilator.cpp"
     DEPENDS "${CMAKE_SOURCE_DIR}/rtl/riscue_banked_rf.sv"
@@ -208,7 +222,8 @@ if(NXR_VERILATOR_EXECUTABLE AND NOT RTOS_HOST_SANITIZERS AND NOT RTOS_HOST_VALGR
     COMMAND ${NXR_VERILATOR_EXECUTABLE} -Wall --cc --exe --build -j 0
       --Mdir "${nxr_v_flash_dir}"
       --top-module nexrt_flash_subsys_axi
-      -CFLAGS "-std=c++20 -O2 -I${CMAKE_SOURCE_DIR}/include -I${CMAKE_SOURCE_DIR}/src -UNDEBUG"
+      -MAKEFLAGS "${nxr_v_makeflags}"
+      -CFLAGS "-std=c++26 -O2 -I${CMAKE_SOURCE_DIR}/include -I${CMAKE_SOURCE_DIR}/src -UNDEBUG"
       "${CMAKE_SOURCE_DIR}/rtl/nexrt_axi_lite_slave.sv"
       "${CMAKE_SOURCE_DIR}/rtl/nexrt_spi_flash_axi.sv"
       "${CMAKE_SOURCE_DIR}/rtl/nexrt_onfi_nand_axi.sv"
@@ -223,6 +238,7 @@ if(NXR_VERILATOR_EXECUTABLE AND NOT RTOS_HOST_SANITIZERS AND NOT RTOS_HOST_VALGR
             "${CMAKE_SOURCE_DIR}/rtl/nexrt_flash_subsys_axi.sv"
             "${CMAKE_SOURCE_DIR}/tests/flash_axi_verilator.cpp"
             "${CMAKE_SOURCE_DIR}/src/storage.cpp"
+            "${CMAKE_SOURCE_DIR}/include/rtos_cpp26.hpp"
             "${CMAKE_SOURCE_DIR}/include/rtos_storage.hpp"
             "${CMAKE_SOURCE_DIR}/include/rtos_storage_axi.hpp"
             "${CMAKE_SOURCE_DIR}/include/rtos_flash_mocks.hpp"

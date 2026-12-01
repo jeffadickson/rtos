@@ -4,15 +4,53 @@
  * @brief Zero-heap lock-free SPSC shared-memory AMP mailbox channel (RTOS_AMP).
  *
  * Designed for asymmetric multiprocessing (e.g., ZynqMP Cortex-A53 <-> Cortex-R5F
- * or dual-hart RISCue) using freestanding acquire/release compiler intrinsics
- * (no libstdc++ <atomic> or libatomic RMW requirement on RV32IM without A ext),
+ * or dual-hart RISCue) using freestanding acquire/release memory ordering
+ * (aligned word load/store + RISC-V fence on RV32IM without A ext, __atomic_* elsewhere),
  * cache-line separated indices, and an optional hardware doorbell/IPI callback.
  */
 
 #include <stddef.h>
 #include <stdint.h>
+#include "rtos_cpp26.hpp"
 
 namespace rtos::amp {
+
+namespace internal {
+inline uint32_t load_relaxed(const uint32_t* p) noexcept {
+#if defined(__riscv) && !defined(__riscv_atomic)
+    return *reinterpret_cast<const volatile uint32_t*>(p);
+#else
+    return __atomic_load_n(p, __ATOMIC_RELAXED);
+#endif
+}
+
+inline uint32_t load_acquire(const uint32_t* p) noexcept {
+#if defined(__riscv) && !defined(__riscv_atomic)
+    const uint32_t v = *reinterpret_cast<const volatile uint32_t*>(p);
+    asm volatile("fence r, rw" ::: "memory");
+    return v;
+#else
+    return __atomic_load_n(p, __ATOMIC_ACQUIRE);
+#endif
+}
+
+inline void store_relaxed(uint32_t* p, uint32_t v) noexcept {
+#if defined(__riscv) && !defined(__riscv_atomic)
+    *reinterpret_cast<volatile uint32_t*>(p) = v;
+#else
+    __atomic_store_n(p, v, __ATOMIC_RELAXED);
+#endif
+}
+
+inline void store_release(uint32_t* p, uint32_t v) noexcept {
+#if defined(__riscv) && !defined(__riscv_atomic)
+    asm volatile("fence rw, w" ::: "memory");
+    *reinterpret_cast<volatile uint32_t*>(p) = v;
+#else
+    __atomic_store_n(p, v, __ATOMIC_RELEASE);
+#endif
+}
+} // namespace internal
 
 /// Optional hardware doorbell / inter-processor interrupt callback.
 using DoorbellFn = void (*)(void* context);
@@ -22,10 +60,10 @@ template <typename T, size_t Capacity>
 struct AmpChannel {
     static_assert(__is_trivially_copyable(T),
                   "AmpChannel message type must be trivially copyable");
-    static_assert(Capacity >= 2 && (Capacity & (Capacity - 1u)) == 0,
+    static_assert(Capacity >= 2uz && (Capacity & (Capacity - 1uz)) == 0uz,
                   "AmpChannel Capacity must be a power of two >= 2");
 
-    static constexpr uint32_t mask = static_cast<uint32_t>(Capacity - 1u);
+    static constexpr uint32_t mask = static_cast<uint32_t>(Capacity - 1uz);
 
     alignas(32) uint32_t head{0};    // Owned exclusively by producer
     alignas(32) uint32_t tail{0};    // Owned exclusively by consumer
@@ -34,40 +72,40 @@ struct AmpChannel {
 
     /// Reset indices (call only while both cores are quiesced during boot/init).
     void reset() {
-        __atomic_store_n(&head, 0u, __ATOMIC_RELAXED);
-        __atomic_store_n(&tail, 0u, __ATOMIC_RELAXED);
-        __atomic_store_n(&dropped, 0u, __ATOMIC_RELAXED);
+        internal::store_relaxed(&head, 0u);
+        internal::store_relaxed(&tail, 0u);
+        internal::store_relaxed(&dropped, 0u);
     }
 
     /// Producer: enqueue one message; returns false if full and increments dropped counter.
     bool send(const T& msg, DoorbellFn doorbell = nullptr, void* doorbell_ctx = nullptr) {
-        const uint32_t h = __atomic_load_n(&head, __ATOMIC_RELAXED);
-        const uint32_t t = __atomic_load_n(&tail, __ATOMIC_ACQUIRE);
+        const uint32_t h = internal::load_relaxed(&head);
+        const uint32_t t = internal::load_acquire(&tail);
         if (static_cast<uint32_t>(h - t) >= static_cast<uint32_t>(Capacity)) {
-            const uint32_t d = __atomic_load_n(&dropped, __ATOMIC_RELAXED);
-            __atomic_store_n(&dropped, d + 1u, __ATOMIC_RELAXED);
+            const uint32_t d = internal::load_relaxed(&dropped);
+            internal::store_relaxed(&dropped, cpp26::add_sat(d, 1u));
             return false;
         }
         slots[h & mask] = msg;
-        __atomic_store_n(&head, h + 1u, __ATOMIC_RELEASE);
+        internal::store_release(&head, h + 1u);
         if (doorbell) doorbell(doorbell_ctx);
         return true;
     }
 
     /// Consumer: dequeue one message; returns false if empty.
     bool receive(T& out) {
-        const uint32_t t = __atomic_load_n(&tail, __ATOMIC_RELAXED);
-        const uint32_t h = __atomic_load_n(&head, __ATOMIC_ACQUIRE);
+        const uint32_t t = internal::load_relaxed(&tail);
+        const uint32_t h = internal::load_acquire(&head);
         if (h == t) return false;
         out = slots[t & mask];
-        __atomic_store_n(&tail, t + 1u, __ATOMIC_RELEASE);
+        internal::store_release(&tail, t + 1u);
         return true;
     }
 
     /// Number of messages currently queued for the consumer.
     uint32_t available() const {
-        const uint32_t h = __atomic_load_n(&head, __ATOMIC_ACQUIRE);
-        const uint32_t t = __atomic_load_n(&tail, __ATOMIC_ACQUIRE);
+        const uint32_t h = internal::load_acquire(&head);
+        const uint32_t t = internal::load_acquire(&tail);
         return static_cast<uint32_t>(h - t);
     }
 
@@ -79,7 +117,7 @@ struct AmpChannel {
 
     bool is_empty() const { return available() == 0; }
     bool is_full() const { return available() >= Capacity; }
-    uint32_t dropped_count() const { return __atomic_load_n(&dropped, __ATOMIC_RELAXED); }
+    uint32_t dropped_count() const { return internal::load_relaxed(&dropped); }
 };
 
 } // namespace rtos::amp

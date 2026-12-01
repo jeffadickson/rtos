@@ -3,23 +3,12 @@
 namespace rtos::storage {
 
 namespace {
-unsigned popcount32(uint32_t v) {
-    unsigned c = 0;
-    while (v) {
-        v &= (v - 1u);
-        ++c;
-    }
-    return c;
-}
-
-uint32_t parity8(uint8_t v) {
-    v ^= static_cast<uint8_t>(v >> 4);
-    v ^= static_cast<uint8_t>(v >> 2);
-    v ^= static_cast<uint8_t>(v >> 1);
-    return static_cast<uint32_t>(v & 1u);
+unsigned popcount32(uint32_t v) noexcept {
+    return static_cast<unsigned>(__builtin_popcount(v));
 }
 
 EccStatus hamming256_correct_with_calc(uint8_t data[256], const uint8_t stored_ecc[3], const uint8_t calc[3]) {
+    RTOS_ASSUME(data != nullptr && stored_ecc != nullptr && calc != nullptr);
     const uint32_t stored = static_cast<uint32_t>(stored_ecc[0]) |
                             (static_cast<uint32_t>(stored_ecc[1]) << 8) |
                             (static_cast<uint32_t>(stored_ecc[2] & 0x3Fu) << 16);
@@ -33,6 +22,7 @@ EccStatus hamming256_correct_with_calc(uint8_t data[256], const uint8_t stored_e
     if ((d_even ^ d_odd) == 0x7FFu) {
         const uint32_t byte_idx = d_odd >> 3;
         const uint32_t bit = d_odd & 7u;
+        RTOS_ASSUME(byte_idx < 256u);
         data[byte_idx] ^= static_cast<uint8_t>(1u << bit);
         return EccStatus::corrected_1bit;
     }
@@ -53,31 +43,15 @@ uint32_t crc32c(const void* data, size_t bytes) {
 // Any 1-bit data error flips exactly 11 bits ((d_even ^ d_odd) == 0x7FF) at index d_odd.
 // Any 1-bit ECC error flips exactly 1 bit. Any 2-bit error fails both checks -> uncorrectable.
 void hamming256_encode(const uint8_t data[256], uint8_t ecc[3]) {
-    uint32_t p_odd_hi = 0;
-    uint32_t p_even_hi = 0;
-    uint8_t total_xor = 0;
-    for (uint32_t byte_idx = 0; byte_idx < 256u; ++byte_idx) {
-        const uint8_t b = data[byte_idx];
-        total_xor ^= b;
-        const uint32_t mask = 0u - parity8(b);
-        p_odd_hi ^= byte_idx & mask;
-        p_even_hi ^= ((~byte_idx) & 0xFFu) & mask;
-    }
-    const uint32_t p_odd = (p_odd_hi << 3) |
-                           (parity8(static_cast<uint8_t>(total_xor & 0xF0u)) << 2) |
-                           (parity8(static_cast<uint8_t>(total_xor & 0xCCu)) << 1) |
-                           parity8(static_cast<uint8_t>(total_xor & 0xAAu));
-    const uint32_t p_even = (p_even_hi << 3) |
-                            (parity8(static_cast<uint8_t>(total_xor & 0x0Fu)) << 2) |
-                            (parity8(static_cast<uint8_t>(total_xor & 0x33u)) << 1) |
-                            parity8(static_cast<uint8_t>(total_xor & 0x55u));
-    const uint32_t packed = (p_even & 0x7FFu) | ((p_odd & 0x7FFu) << 11);
-    ecc[0] = static_cast<uint8_t>(packed & 0xFFu);
-    ecc[1] = static_cast<uint8_t>((packed >> 8) & 0xFFu);
-    ecc[2] = static_cast<uint8_t>((packed >> 16) & 0x3Fu);
+    RTOS_ASSUME(data != nullptr && ecc != nullptr);
+    const Hamming256Code code = Hamming256Codec{}(cpp26::Span<const uint8_t, 256uz>(data, 256uz));
+    ecc[0] = code.bytes[0];
+    ecc[1] = code.bytes[1];
+    ecc[2] = code.bytes[2];
 }
 
 EccStatus hamming256_correct(uint8_t data[256], const uint8_t stored_ecc[3]) {
+    RTOS_ASSUME(data != nullptr && stored_ecc != nullptr);
     uint8_t calc[3]{};
     hamming256_encode(data, calc);
     return hamming256_correct_with_calc(data, stored_ecc, calc);

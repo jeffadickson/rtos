@@ -2,6 +2,8 @@ OUTPUT_ARCH(riscv)
 ENTRY(_start)
 /* Direct linker users retain the conservative default. CMake supplies --defsym. */
 PROVIDE(__boot_stack_bytes = 4096);
+/* Under -ffreestanding Clang mangles int main() as _Z4mainv per [basic.start.main]. */
+PROVIDE(main = _Z4mainv);
 MEMORY { RAM (rwx) : ORIGIN = 0, LENGTH = 0x7f00 }
 SECTIONS {
  .text : { KEEP(*(.text.start)) *(.text*) } > RAM

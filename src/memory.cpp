@@ -29,3 +29,19 @@ extern "C" int memcmp(const void* left, const void* right, size_t count) {
     for (size_t i=0; i<count; ++i) if (a[i]!=b[i]) return a[i]<b[i] ? -1 : 1;
     return 0;
 }
+#if defined(__ARM_EABI__)
+// ARM EABI runtime memory helpers emitted by Clang/LLVM under -ffreestanding -nostdlib.
+// Note: __aeabi_memset takes (dest, count, value) with count before value per RTABI32.
+extern "C" void __aeabi_memclr(void* destination, size_t count) { memset(destination, 0, count); }
+extern "C" void __aeabi_memclr4(void* destination, size_t count) { memset(destination, 0, count); }
+extern "C" void __aeabi_memclr8(void* destination, size_t count) { memset(destination, 0, count); }
+extern "C" void __aeabi_memset(void* destination, size_t count, int value) { memset(destination, value, count); }
+extern "C" void __aeabi_memset4(void* destination, size_t count, int value) { memset(destination, value, count); }
+extern "C" void __aeabi_memset8(void* destination, size_t count, int value) { memset(destination, value, count); }
+extern "C" void __aeabi_memcpy(void* destination, const void* source, size_t count) { memcpy(destination, source, count); }
+extern "C" void __aeabi_memcpy4(void* destination, const void* source, size_t count) { memcpy(destination, source, count); }
+extern "C" void __aeabi_memcpy8(void* destination, const void* source, size_t count) { memcpy(destination, source, count); }
+extern "C" void __aeabi_memmove(void* destination, const void* source, size_t count) { memmove(destination, source, count); }
+extern "C" void __aeabi_memmove4(void* destination, const void* source, size_t count) { memmove(destination, source, count); }
+extern "C" void __aeabi_memmove8(void* destination, const void* source, size_t count) { memmove(destination, source, count); }
+#endif

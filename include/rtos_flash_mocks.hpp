@@ -173,6 +173,16 @@ public:
     const ChipTelemetry& telemetry() const { return stats_; }
     uint32_t block_erase_count(size_t b) const { return b < Blocks ? block_erases_[b] : 0u; }
     SpiBus spi_bus(uint32_t max_poll = 100000u) { return {this, &spi_transfer, max_poll}; }
+
+    /// C++23/26 multidimensional subscript (P2128R6) + Deducing `this` for direct page span access.
+    template<class Self>
+    [[nodiscard]] auto operator[](this Self&& self, uint32_t block, uint32_t page) noexcept {
+        RTOS_ASSUME(block < Blocks && page < PagesPerBlock);
+        const size_t off = (size_t(block) * PagesPerBlock + page) * PageBytes;
+        using ByteT = decltype(self.mem_[0]);
+        using RawT = cpp26::remove_reference_t<ByteT>;
+        return cpp26::Span<RawT, PageBytes>(&self.mem_[off], PageBytes);
+    }
 };
 
 // =============================================================================
@@ -355,6 +365,16 @@ public:
     const ChipTelemetry& telemetry() const { return stats_; }
     uint32_t block_erase_count(size_t b) const { return b < Blocks ? block_erases_[b] : 0u; }
     SpiBus spi_bus(uint32_t max_poll = 100000u) { return {this, &spi_transfer, max_poll}; }
+
+    /// C++23/26 multidimensional subscript (P2128R6) + Deducing `this` for direct page span access.
+    template<class Self>
+    [[nodiscard]] auto operator[](this Self&& self, uint32_t block, uint32_t page) noexcept {
+        RTOS_ASSUME(block < Blocks && page < PagesPerBlock);
+        const size_t off = (size_t(block) * PagesPerBlock + page) * PageBytes;
+        using ByteT = decltype(self.data_[0]);
+        using RawT = cpp26::remove_reference_t<ByteT>;
+        return cpp26::Span<RawT, PageBytes>(&self.data_[off], PageBytes);
+    }
 };
 
 // =============================================================================
@@ -560,6 +580,16 @@ public:
     ParallelNandBus bus(uint32_t max_poll = 100000u) {
         return {this, &write_cmd, &write_addr, &write_data, &read_data, &is_ready, max_poll};
     }
+
+    /// C++23/26 multidimensional subscript (P2128R6) + Deducing `this` for direct page span access.
+    template<class Self>
+    [[nodiscard]] auto operator[](this Self&& self, uint32_t block, uint32_t page) noexcept {
+        RTOS_ASSUME(block < Blocks && page < PagesPerBlock);
+        const size_t off = (size_t(block) * PagesPerBlock + page) * PageBytes;
+        using ByteT = decltype(self.data_[0]);
+        using RawT = cpp26::remove_reference_t<ByteT>;
+        return cpp26::Span<RawT, PageBytes>(&self.data_[off], PageBytes);
+    }
 };
 
 // =============================================================================
@@ -717,6 +747,16 @@ public:
 
     ParallelNorBus bus(uint32_t max_poll = 200000u) {
         return {this, &write16, &read16, max_poll};
+    }
+
+    /// C++23/26 multidimensional subscript (P2128R6) + Deducing `this` for direct 16-bit page span access.
+    template<class Self>
+    [[nodiscard]] auto operator[](this Self&& self, uint32_t block, uint32_t page) noexcept {
+        RTOS_ASSUME(block < Blocks && page < PagesPerBlock);
+        const size_t off = (size_t(block) * PagesPerBlock + page) * kWordsPerPage;
+        using WordT = decltype(self.words_[0]);
+        using RawT = cpp26::remove_reference_t<WordT>;
+        return cpp26::Span<RawT, kWordsPerPage>(&self.words_[off], kWordsPerPage);
     }
 };
 

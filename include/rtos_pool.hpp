@@ -24,10 +24,11 @@ struct PoolStats {
 
 template<size_t BlockBytes, size_t Count>
 class FixedPool {
-    static_assert(BlockBytes >= sizeof(uintptr_t) && BlockBytes <= 65536u,
-                  "BlockBytes must be >= pointer size and <= 64 KiB");
-    static_assert(Count >= 1u && Count <= 1024u, "Count must be 1..1024");
-    static constexpr size_t kStride = (BlockBytes + 7u) & ~size_t(7u);
+    static_assert(BlockBytes >= sizeof(uintptr_t) && BlockBytes <= 65536uz,
+                  cpp26::format_range_error("FixedPool::BlockBytes", BlockBytes, sizeof(uintptr_t), 65536uz));
+    static_assert(Count >= 1uz && Count <= 1024uz,
+                  cpp26::format_range_error("FixedPool::Count", Count, 1uz, 1024uz));
+    static constexpr size_t kStride = (BlockBytes + 7uz) & ~7uz;
 
     alignas(8) uint8_t storage_[Count * kStride]{};
     bool in_use_[Count]{};
@@ -41,9 +42,9 @@ class FixedPool {
 
     void ensure_init() {
         if (initialized_) return;
-        for (size_t i = 0; i < Count; ++i) {
+        for (size_t i = 0uz; i < Count; ++i) {
             in_use_[i] = false;
-            free_stack_[i] = static_cast<uint16_t>(Count - 1u - i);
+            free_stack_[i] = static_cast<uint16_t>(Count - 1uz - i);
         }
         free_count_ = Count;
         initialized_ = true;
@@ -51,11 +52,12 @@ class FixedPool {
 
     void* pop_locked() {
         ensure_init();
-        if (free_count_ == 0u) {
-            if (alloc_failures_ != UINT32_MAX) ++alloc_failures_;
+        if (free_count_ == 0uz) {
+            cpp26::sat_inc(alloc_failures_);
             return nullptr;
         }
         const uint16_t idx = free_stack_[--free_count_];
+        RTOS_ASSUME(idx < Count);
         in_use_[idx] = true;
         const size_t used = Count - free_count_;
         if (used > high_water_) high_water_ = used;
@@ -65,19 +67,19 @@ class FixedPool {
     Result release_locked(void* ptr, detail::Critical& lock) {
         ensure_init();
         if (!ptr) {
-            if (invalid_frees_ != UINT32_MAX) ++invalid_frees_;
+            cpp26::sat_inc(invalid_frees_);
             return Result::invalid;
         }
         const uintptr_t base = reinterpret_cast<uintptr_t>(storage_);
         const uintptr_t addr = reinterpret_cast<uintptr_t>(ptr);
         const uintptr_t limit = base + sizeof(storage_);
-        if (addr < base || addr >= limit || ((addr - base) % kStride) != 0u) {
-            if (invalid_frees_ != UINT32_MAX) ++invalid_frees_;
+        if (addr < base || addr >= limit || ((addr - base) % kStride) != 0uz) {
+            cpp26::sat_inc(invalid_frees_);
             return Result::invalid;
         }
         const size_t idx = static_cast<size_t>((addr - base) / kStride);
         if (!in_use_[idx] || free_count_ >= Count) {
-            if (invalid_frees_ != UINT32_MAX) ++invalid_frees_;
+            cpp26::sat_inc(invalid_frees_);
             return Result::invalid; // Reject double-free fail-closed!
         }
         in_use_[idx] = false;
@@ -91,13 +93,13 @@ class FixedPool {
 
 public:
     constexpr FixedPool() = default;
-    FixedPool(const FixedPool&) = delete;
-    FixedPool& operator=(const FixedPool&) = delete;
+    FixedPool(const FixedPool&) RTOS_DELETE("FixedPool owns static slab storage and cannot be copied");
+    FixedPool& operator=(const FixedPool&) RTOS_DELETE("FixedPool owns static slab storage and cannot be assigned");
 
     /// Allocate one fixed-size block from thread context; optionally blocks up to timeout ticks.
     Result allocate(void*& out_block, Tick timeout = NoWait) {
         out_block = nullptr;
-        detail::Critical lock;
+        detail::Critical _;
         if (!detail::calling_thread()) return Result::context;
         if (timeout > MaxWait) return Result::invalid;
         if (void* p = pop_locked()) {
@@ -114,10 +116,19 @@ public:
         return Result::empty;
     }
 
+    /// C++26 monadic allocation returning a strongly-typed static-extent Span<uint8_t, BlockBytes>.
+    [[nodiscard]] cpp26::Expected<cpp26::Span<uint8_t, BlockBytes>, Result>
+    allocate_expected(Tick timeout = NoWait) {
+        void* raw = nullptr;
+        const Result r = allocate(raw, timeout);
+        if (r != Result::ok) return cpp26::unexpected(r);
+        return cpp26::Span<uint8_t, BlockBytes>(static_cast<uint8_t*>(raw), BlockBytes);
+    }
+
     /// Non-blocking ISR allocation.
     Result try_allocate_from_isr(void*& out_block) {
         out_block = nullptr;
-        detail::Critical lock;
+        detail::Critical _;
         if (!detail::interrupt_context() || !detail::synchronization_running()) return Result::context;
         if (void* p = pop_locked()) {
             out_block = p;
@@ -126,11 +137,25 @@ public:
         return Result::empty;
     }
 
+    /// C++26 monadic ISR allocation returning a strongly-typed static-extent Span<uint8_t, BlockBytes>.
+    [[nodiscard]] cpp26::Expected<cpp26::Span<uint8_t, BlockBytes>, Result>
+    try_allocate_expected_from_isr() {
+        void* raw = nullptr;
+        const Result r = try_allocate_from_isr(raw);
+        if (r != Result::ok) return cpp26::unexpected(r);
+        return cpp26::Span<uint8_t, BlockBytes>(static_cast<uint8_t*>(raw), BlockBytes);
+    }
+
     /// Return a block from thread context; rejects null, misaligned, out-of-range, or double-free!
     Result release(void* ptr) {
         detail::Critical lock;
         if (!detail::calling_thread()) return Result::context;
         return release_locked(ptr, lock);
+    }
+
+    /// Release a C++26 Span obtained from allocate_expected().
+    Result release(cpp26::Span<uint8_t, BlockBytes> block) {
+        return release(block.data());
     }
 
     /// Non-blocking ISR release; wakes waiting thread via deferred reschedule.
@@ -141,7 +166,7 @@ public:
     }
 
     PoolStats snapshot() const {
-        detail::Critical lock;
+        detail::Critical _;
         const size_t free_n = initialized_ ? free_count_ : Count;
         return {BlockBytes, Count, Count - free_n, free_n, high_water_, alloc_failures_, invalid_frees_};
     }

@@ -53,7 +53,7 @@ internal static class Program
             string cache=Environment.GetEnvironmentVariable("NEXRT_SIM_CACHE")??
                 Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),".cache/nexrt",workspaceKey);
             string model=Path.Combine(cache,"model");Directory.CreateDirectory(model);
-            string[] options=["--cc","--exe","--build","-j","2","--Mdir",model,"--top-module","riscue_demo","--prefix","Vtop","-o","riscue_demo","--vpi","--public-flat-rw","--timing","--timescale-override","1ns/1ns","-Wno-fatal","-CFLAGS","-std=c++20 -O2","-LDFLAGS","-Wl,-rpath,"+libs+" -L"+libs+" -lcocotb_bootstrap -rdynamic",cpp,..sources];
+            string[] options=["--cc","--exe","--build","-j","2","--Mdir",model,"--top-module","riscue_demo","--prefix","Vtop","-o","riscue_demo","--vpi","--public-flat-rw","--timing","--timescale-override","1ns/1ns","-Wno-fatal","-CFLAGS","-std=c++26 -O2","-LDFLAGS","-Wl,-rpath,"+libs+" -L"+libs+" -lcocotb_bootstrap -rdynamic",cpp,..sources];
             string version=await Run("verilator",["--version"],root,Path.Combine(run,"verilator-version.log"));
             string manifest=version+"\n"+string.Join('\n',options)+"\n"+string.Join('\n',sources.Append(cpp).Select(file=>file+" "+Hash(file)));
             string key=Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(manifest)));

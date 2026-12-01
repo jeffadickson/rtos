@@ -62,7 +62,8 @@ using PetCallback = void (*)(void*);
 
 template<size_t MaxTasks>
 class Supervisor {
-    static_assert(MaxTasks >= 1 && MaxTasks <= 32, "MaxTasks must be 1..32");
+    static_assert(MaxTasks >= 1uz && MaxTasks <= 32uz,
+                  cpp26::format_range_error("Supervisor::MaxTasks", MaxTasks, 1uz, 32uz));
     struct Entry {
         Tick max_interval{};
         Tick last_checkin{};
@@ -77,8 +78,8 @@ class Supervisor {
 
 public:
     constexpr Supervisor() = default;
-    Supervisor(const Supervisor&) = delete;
-    Supervisor& operator=(const Supervisor&) = delete;
+    Supervisor(const Supervisor&) RTOS_DELETE("Supervisor owns hardware watchdog bindings");
+    Supervisor& operator=(const Supervisor&) RTOS_DELETE("Supervisor owns hardware watchdog bindings");
 
     bool initialize(PetCallback pet_hw_wdt, void* context, CrashRecord* retained_record) {
         if (!pet_hw_wdt || !retained_record) return false;

@@ -1,4 +1,5 @@
 #pragma once
+#include "rtos_cpp26.hpp"
 #ifndef RTOS_DMA
 #define RTOS_DMA 0
 #endif
@@ -34,11 +35,13 @@ static_assert(RTOS_DMA==0 || RTOS_DMA==1);
 #ifndef RTOS_IPC_MAX_MESSAGE_BYTES
 #define RTOS_IPC_MAX_MESSAGE_BYTES 128
 #endif
-static_assert(RTOS_IPC_MAX_MESSAGE_BYTES>0 && RTOS_IPC_MAX_MESSAGE_BYTES<=512);
+static_assert(RTOS_IPC_MAX_MESSAGE_BYTES > 0 && RTOS_IPC_MAX_MESSAGE_BYTES <= 512,
+              rtos::cpp26::format_range_error("RTOS_IPC_MAX_MESSAGE_BYTES", RTOS_IPC_MAX_MESSAGE_BYTES, 1u, 512u));
 #ifndef RTOS_MAX_HELD_MUTEXES
 #define RTOS_MAX_HELD_MUTEXES 8
 #endif
-static_assert(RTOS_MAX_HELD_MUTEXES>0 && RTOS_MAX_HELD_MUTEXES<=255);
+static_assert(RTOS_MAX_HELD_MUTEXES > 0 && RTOS_MAX_HELD_MUTEXES <= 255,
+              rtos::cpp26::format_range_error("RTOS_MAX_HELD_MUTEXES", RTOS_MAX_HELD_MUTEXES, 1u, 255u));
 #ifndef RTOS_LOGGING
 #define RTOS_LOGGING 0
 #endif
@@ -65,9 +68,12 @@ static_assert(RTOS_MAX_HELD_MUTEXES>0 && RTOS_MAX_HELD_MUTEXES<=255);
 #endif
 static_assert(RTOS_SYNC == 0 || RTOS_SYNC == 1);
 static_assert(RTOS_LOGGING == 0 || RTOS_LOGGING == 1);
-static_assert(RTOS_MAX_THREADS >= 1 && RTOS_MAX_THREADS <= 255);
-static_assert(RTOS_TICK_HZ > 0 && RTOS_TICK_HZ <= UINT32_MAX);
-static_assert(RTOS_IDLE_STACK_BYTES >= 512 && RTOS_IDLE_STACK_BYTES % 16 == 0);
+static_assert(RTOS_MAX_THREADS >= 1 && RTOS_MAX_THREADS <= 255,
+              rtos::cpp26::format_range_error("RTOS_MAX_THREADS", RTOS_MAX_THREADS, 1u, 255u));
+static_assert(RTOS_TICK_HZ > 0 && RTOS_TICK_HZ <= UINT32_MAX,
+              rtos::cpp26::format_range_error("RTOS_TICK_HZ", RTOS_TICK_HZ, 1u, UINT32_MAX));
+static_assert(RTOS_IDLE_STACK_BYTES >= 512 && RTOS_IDLE_STACK_BYTES % 16 == 0,
+              rtos::cpp26::format_alignment_error("RTOS_IDLE_STACK_BYTES", RTOS_IDLE_STACK_BYTES, 16u));
 static_assert(RTOS_ROUND_ROBIN == 0 || RTOS_ROUND_ROBIN == 1);
 static_assert(RTOS_METRICS == 0 || RTOS_METRICS == 1);
 static_assert(RTOS_STACK_GUARD == 0 || RTOS_STACK_GUARD == 1);
@@ -76,10 +82,13 @@ static_assert(RTOS_HW_PROTECT == 0 || RTOS_HW_PROTECT == 1);
 static_assert(RTOS_BUDGET_WATCHDOG == 0 || RTOS_BUDGET_WATCHDOG == 1);
 static_assert(RTOS_HW_SCHED == 0 || RTOS_HW_SCHED == 1);
 static_assert(RTOS_RISCUE_BANKED == 0 || RTOS_RISCUE_BANKED == 1);
-static_assert(RTOS_RISCUE_BANKS >= 1 && RTOS_RISCUE_BANKS <= 16);
+static_assert(RTOS_RISCUE_BANKS >= 1 && RTOS_RISCUE_BANKS <= 16,
+              rtos::cpp26::format_range_error("RTOS_RISCUE_BANKS", RTOS_RISCUE_BANKS, 1u, 16u));
 static_assert(RTOS_MTIME_ADDRESS % 4 == 0 && RTOS_MTIMECMP_ADDRESS % 4 == 0);
-static_assert(RTOS_HWSCHED_BASE % 4 == 0);
-static_assert(!RTOS_HW_SCHED || RTOS_MAX_THREADS <= 16);
+static_assert(RTOS_HWSCHED_BASE % 4 == 0,
+              rtos::cpp26::format_alignment_error("RTOS_HWSCHED_BASE", RTOS_HWSCHED_BASE, 4u));
+static_assert(!RTOS_HW_SCHED || RTOS_MAX_THREADS <= 16,
+              rtos::cpp26::format_range_error("RTOS_MAX_THREADS (HW_SCHED)", RTOS_MAX_THREADS, 1u, 16u));
 static_assert(!RTOS_RISCUE_BANKED || RTOS_HW_SCHED);
 
 #ifndef RTOS_STORAGE
