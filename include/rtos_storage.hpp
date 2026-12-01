@@ -259,6 +259,7 @@ class JournalFs {
         uint16_t next_page{};
         uint16_t ecc_events{};
         uint16_t bad_log_block{UINT16_MAX};
+        uint64_t min_seq{};
         BlockState state{BlockState::free_block};
         bool needs_scrub{};
         bool ecc_this_cycle{};
@@ -270,6 +271,7 @@ class JournalFs {
         uint32_t page{};
         uint32_t size{};
         uint64_t sequence{};
+        uint64_t delete_origin_seq{};
     };
 
     FlashBackend backend_{};
@@ -302,6 +304,27 @@ class JournalFs {
                h.version == kJournalVersion &&
                h.payload_bytes <= max_payload &&
                h.header_crc32 == compute_header_crc(h);
+    }
+
+    /// True if a deletion tombstone residing in `excluding_blk` must be preserved
+    /// because an older non-free healthy block may still contain an obsolete write_file.
+    bool tombstone_needed(uint32_t file_id, uint32_t excluding_blk) const {
+        const auto& slot = files_[file_id];
+        if (slot.present || slot.delete_origin_seq == 0u || slot.block != excluding_blk) return false;
+        for (uint32_t b = 0; b < block_count_; ++b) {
+            if (b == excluding_blk) continue;
+            if (blocks_[b].state == BlockState::free_block || blocks_[b].state == BlockState::bad) continue;
+            if (blocks_[b].min_seq != 0u && blocks_[b].min_seq < slot.delete_origin_seq) return true;
+        }
+        return false;
+    }
+
+    uint32_t pending_relocations(uint32_t blk) const {
+        uint32_t n = blocks_[blk].live_pages;
+        for (uint32_t id = 0; id < MaxFiles; ++id) {
+            if (tombstone_needed(id, blk)) ++n;
+        }
+        return n;
     }
 
     bool find_lowest_wear_free(uint32_t& out_block) const {
@@ -403,6 +426,21 @@ class JournalFs {
                 ++blocks_[new_blk].live_pages;
             }
         }
+        for (uint32_t id = 0; id < MaxFiles; ++id) {
+            if (!tombstone_needed(id, failing_blk)) continue;
+            if (count_free_blocks() == 0u && active_block_ >= block_count_) {
+                (void)gc_step();
+            }
+            uint32_t new_blk = 0;
+            uint32_t new_pg = 0;
+            uint64_t new_seq = 0;
+            if (append_record(RecordType::delete_file, id, nullptr, 0u,
+                              new_blk, new_pg, new_seq, false) == FsResult::ok) {
+                files_[id].block = new_blk;
+                files_[id].page = new_pg;
+                files_[id].sequence = new_seq;
+            }
+        }
         for (uint32_t b = 0; b < block_count_; ++b) {
             if (blocks_[b].state == BlockState::bad && blocks_[b].bad_log_block == failing_blk) {
                 if (count_free_blocks() == 0u && active_block_ >= block_count_) {
@@ -420,9 +458,12 @@ class JournalFs {
             blocks_[blk].state = BlockState::free_block;
             return true;
         }
-        if (!write_page_header(blk, 0u, RecordType::erase_marker, blk)) {
-            mark_block_bad(blk);
-            (void)persist_bad_block(blk);
+        const IoStatus io = write_page_header_io(blk, 0u, RecordType::erase_marker, blk);
+        if (io != IoStatus::ok) {
+            if (io == IoStatus::bad_block) {
+                mark_block_bad(blk);
+                (void)persist_bad_block(blk);
+            }
             return false;
         }
         blocks_[blk].next_page = 1u;
@@ -430,7 +471,7 @@ class JournalFs {
         return true;
     }
 
-    bool write_page_header(uint32_t blk, uint32_t pg, RecordType type, uint32_t file_id) {
+    IoStatus write_page_header_io(uint32_t blk, uint32_t pg, RecordType type, uint32_t file_id) {
         for (size_t i = 0; i < PageBytes; ++i) page_buf_[i] = 0xFFu;
         for (size_t i = 0; i < sizeof(spare_buf_); ++i) spare_buf_[i] = 0xFFu;
 
@@ -451,11 +492,14 @@ class JournalFs {
         const size_t sp_len = backend_.geometry.spare_bytes < sizeof(spare_buf_)
                                   ? backend_.geometry.spare_bytes
                                   : sizeof(spare_buf_);
-        if (backend_.program_page(backend_.context, blk, pg, page_buf_, PageBytes, spare_buf_, sp_len) != IoStatus::ok) {
-            return false;
-        }
-        ++sequence_;
-        return true;
+        const IoStatus io = backend_.program_page(backend_.context, blk, pg,
+                                                  page_buf_, PageBytes, spare_buf_, sp_len);
+        if (io == IoStatus::ok) ++sequence_;
+        return io;
+    }
+
+    bool write_page_header(uint32_t blk, uint32_t pg, RecordType type, uint32_t file_id) {
+        return write_page_header_io(blk, pg, type, file_id) == IoStatus::ok;
     }
 
     FsResult read_file_raw(uint32_t file_id, void* output, size_t capacity, size_t& out_size) {
@@ -547,6 +591,9 @@ class JournalFs {
                                                       page_buf_, PageBytes, spare_buf_, sp_len);
             if (io == IoStatus::ok) {
                 ++sequence_;
+                if (type != RecordType::erase_marker && blocks_[blk].min_seq == 0u) {
+                    blocks_[blk].min_seq = sequence_;
+                }
                 ++blocks_[blk].next_page;
                 if (blocks_[blk].next_page >= backend_.geometry.pages_per_block) {
                     blocks_[blk].state = BlockState::full;
@@ -557,7 +604,10 @@ class JournalFs {
                 out_seq = sequence_;
                 return FsResult::ok;
             }
-            // Runtime program failure -> evacuate any already-live files off `blk`,
+            if (io != IoStatus::bad_block) {
+                return FsResult::io_error; // Transient bus error / power cut: do not quarantine healthy block.
+            }
+            // Runtime P_FAIL -> evacuate any already-live files & tombstones off `blk`,
             // permanently quarantine `blk`, journal bad_block, and retry on a fresh block!
             mark_block_bad(blk);
             if (type != RecordType::bad_block) {
@@ -722,6 +772,9 @@ public:
                 }
 
                 ++data_records;
+                if (blocks_[b].min_seq == 0u || hdr.sequence < blocks_[b].min_seq) {
+                    blocks_[b].min_seq = hdr.sequence;
+                }
                 if (hdr.type == static_cast<uint8_t>(RecordType::bad_block) && hdr.file_id < block_count_) {
                     journaled_bad[hdr.file_id] = true;
                     if (hdr.sequence >= bad_log_seq[hdr.file_id]) {
@@ -737,11 +790,13 @@ public:
                             slot.block = b;
                             slot.page = p;
                             slot.size = hdr.payload_bytes;
+                            slot.delete_origin_seq = 0u;
                         } else if (hdr.type == static_cast<uint8_t>(RecordType::delete_file)) {
                             slot.present = false;
-                            slot.block = 0;
-                            slot.page = 0;
+                            slot.block = b;
+                            slot.page = p;
                             slot.size = 0;
+                            slot.delete_origin_seq = hdr.sequence;
                         }
                     }
                 }
@@ -829,6 +884,7 @@ public:
         slot.page = pg;
         slot.size = static_cast<uint32_t>(length);
         slot.sequence = seq;
+        slot.delete_origin_seq = 0u;
         ++blocks_[blk].live_pages;
         return FsResult::ok;
     }
@@ -864,13 +920,16 @@ public:
             --blocks_[slot.block].live_pages;
         }
         slot.present = false;
+        slot.block = blk;
+        slot.page = pg;
         slot.size = 0;
         slot.sequence = seq;
+        slot.delete_origin_seq = seq;
         return FsResult::ok;
     }
 
     /** @brief Bounded single-block GC + static wear leveling + ECC/read-disturb scrubbing & retirement.
-     * Relocates live files FIRST, commits them, then erases or permanently retires the victim block.
+     * Relocates live files and active tombstones FIRST, commits them, then erases or retires victim.
      */
     FsResult gc_step() {
         if (!mounted_) return FsResult::not_mounted;
@@ -893,17 +952,18 @@ public:
             return avail;
         };
 
-        // Victim selection priority (each candidate must fit its live_pages in remaining writable space):
+        // Victim selection priority (each candidate must fit live files + needed tombstones):
         //   1. Any full OR active block flagged needs_scrub (ECC 1-bit correction or read disturb)
         //   2. Coldest (lowest erase_count) full block when static wear spread exceeds threshold
-        //   3. Full block with fewest live_pages (tie-broken by lowest erase_count)
+        //   3. Full block with fewest pending relocations (tie-broken by lowest erase_count)
         uint32_t victim = UINT32_MAX;
+        uint32_t victim_relocs = UINT32_MAX;
         bool is_static_relocation = false;
 
         for (uint32_t b = 0; b < block_count_; ++b) {
             if ((blocks_[b].state == BlockState::full || blocks_[b].state == BlockState::active) &&
                 blocks_[b].needs_scrub &&
-                blocks_[b].live_pages <= writable_pages_excluding(b)) {
+                pending_relocations(b) <= writable_pages_excluding(b)) {
                 victim = b;
                 break;
             }
@@ -911,7 +971,7 @@ public:
         if (victim == UINT32_MAX && static_wl_due) {
             for (uint32_t b = 0; b < block_count_; ++b) {
                 if (blocks_[b].state != BlockState::full) continue;
-                if (blocks_[b].live_pages > writable_pages_excluding(b)) continue;
+                if (pending_relocations(b) > writable_pages_excluding(b)) continue;
                 if (victim == UINT32_MAX || blocks_[b].erase_count < blocks_[victim].erase_count) {
                     victim = b;
                 }
@@ -921,12 +981,14 @@ public:
         if (victim == UINT32_MAX) {
             for (uint32_t b = 0; b < block_count_; ++b) {
                 if (blocks_[b].state != BlockState::full) continue;
-                if (blocks_[b].live_pages > writable_pages_excluding(b)) continue;
+                const uint32_t relocs = pending_relocations(b);
+                if (relocs > writable_pages_excluding(b)) continue;
                 if (victim == UINT32_MAX ||
-                    blocks_[b].live_pages < blocks_[victim].live_pages ||
-                    (blocks_[b].live_pages == blocks_[victim].live_pages &&
+                    relocs < victim_relocs ||
+                    (relocs == victim_relocs &&
                      blocks_[b].erase_count < blocks_[victim].erase_count)) {
                     victim = b;
+                    victim_relocs = relocs;
                 }
             }
         }
@@ -957,6 +1019,20 @@ public:
             ++blocks_[new_blk].live_pages;
         }
 
+        // Preserve any active deletion tombstone in `victim` while older blocks may still hold obsolete writes!
+        for (uint32_t id = 0; id < MaxFiles; ++id) {
+            if (!tombstone_needed(id, victim)) continue;
+            uint32_t new_blk = 0;
+            uint32_t new_pg = 0;
+            uint64_t new_seq = 0;
+            const FsResult wr = append_record(RecordType::delete_file, id, nullptr, 0u,
+                                              new_blk, new_pg, new_seq, false);
+            if (wr != FsResult::ok) return wr;
+            files_[id].block = new_blk;
+            files_[id].page = new_pg;
+            files_[id].sequence = new_seq;
+        }
+
         // Preserve any runtime bad-block quarantine records stored in `victim` BEFORE erasing `victim`!
         for (uint32_t b = 0; b < block_count_; ++b) {
             if (blocks_[b].state == BlockState::bad && blocks_[b].bad_log_block == victim) {
@@ -973,18 +1049,27 @@ public:
             return FsResult::ok;
         }
 
-        // Erase victim block; on erase failure quarantine permanently!
-        if (backend_.erase_block(backend_.context, victim) != IoStatus::ok) {
-            mark_block_bad(victim);
-            persist_bad_block(victim);
+        // Erase victim block; on E_FAIL quarantine permanently, on transient bus error leave intact!
+        const IoStatus eio = backend_.erase_block(backend_.context, victim);
+        if (eio != IoStatus::ok) {
+            if (eio == IoStatus::bad_block) {
+                mark_block_bad(victim);
+                persist_bad_block(victim);
+            }
             return FsResult::io_error;
         }
         ++blocks_[victim].erase_count;
         blocks_[victim].read_count = 0;
         blocks_[victim].live_pages = 0;
         blocks_[victim].next_page = 0;
+        blocks_[victim].min_seq = 0;
         blocks_[victim].needs_scrub = false;
         blocks_[victim].ecc_this_cycle = false;
+        for (uint32_t id = 0; id < MaxFiles; ++id) {
+            if (!files_[id].present && files_[id].block == victim) {
+                files_[id].delete_origin_seq = 0u;
+            }
+        }
 
         // End-of-life wear retirement once max_erase_cycles is reached.
         if (backend_.geometry.max_erase_cycles > 0u &&

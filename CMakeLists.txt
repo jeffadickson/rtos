@@ -13,6 +13,7 @@ nexrt_add_host_tool(evidence_tool NexRT.Evidence tools/NexRT.Evidence/NexRT.Evid
 nexrt_add_host_tool(handoff_tool NexRT.Handoff tools/NexRT.Handoff/NexRT.Handoff.csproj)
 nexrt_add_host_tool(flagship_tool NexRT.Flagship tools/NexRT.Flagship/NexRT.Flagship.csproj)
 nexrt_add_host_tool(script_tool NexRT.Script tools/NexRT.Script/NexRT.Script.csproj)
+nexrt_add_host_tool(mutate_tool NexRT.Mutate tools/NexRT.Mutate/NexRT.Mutate.csproj)
 add_library(rtos_options INTERFACE)
 target_include_directories(rtos_options INTERFACE include src)
 add_library(nexrt::options ALIAS rtos_options)

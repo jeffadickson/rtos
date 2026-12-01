@@ -618,7 +618,7 @@ void test_flash_slot_persistence_watchpoints_and_stepping() {
 
 void test_dma_and_hwsched_host_services() {
     // Verify HostServices DMA inspector and NexRT-HWSched Model bindings execute cleanly through StandardHostId
-    struct FakeDma {
+    static struct FakeDma {
         int64_t state{2};
         int64_t transferred{1024};
         int64_t capacity{4096};
@@ -633,7 +633,8 @@ void test_dma_and_hwsched_host_services() {
         }
     } fake_dma{};
 
-    rtos::hw_sched::Model hw_model{};
+    static rtos::hw_sched::Model hw_model{};
+    hw_model = {};
     hw_model.write(rtos::hw_sched::thread_offset(2u, rtos::hw_sched::kThrStatePrio),
                    rtos::hw_sched::pack_state_prio(rtos::State::ready, 5u, 5u));
     hw_model.write(rtos::hw_sched::kRegQuantum, 100u);
@@ -641,7 +642,7 @@ void test_dma_and_hwsched_host_services() {
     hw_model.write(rtos::hw_sched::kRegCommit, rtos::hw_sched::kCommitSwitch);
 
     static DiagVm vm;
-    cameo::nexrt::HostServices host{};
+    static cameo::nexrt::HostServices host{};
     assert(host.bind_dma_inspector(0u, &FakeDma::inspect, &fake_dma));
     host.bind_hwsched_model(hw_model);
     host.install_into(vm);

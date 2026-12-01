@@ -103,6 +103,7 @@ rtos_host_test(tier1_flight_test NAME tier1_flight SYNC SOURCES tests/tier1_flig
 rtos_host_test(tier2_monitor_test NAME tier2_monitor SOURCES tests/tier2_monitor.cpp src/monitor.cpp LIBRARIES rtos_options)
 rtos_host_test(elf_loader_amp_test NAME elf_loader_amp SOURCES tests/elf_loader_amp.cpp src/elf_loader.cpp LIBRARIES rtos_options)
 rtos_host_test(storage_test NAME storage SOURCES tests/storage.cpp src/storage.cpp LIBRARIES rtos_options)
+rtos_host_test(storage_fuzz_test NAME storage_fuzz SOURCES tests/storage_fuzz.cpp src/storage.cpp LIBRARIES rtos_options)
 rtos_host_test(flash_emulators_test NAME flash_emulators SOURCES tests/flash_emulators.cpp src/storage.cpp LIBRARIES rtos_options)
 rtos_host_test(nand_lifecycle_sim_test NAME nand_lifecycle_sim SOURCES tests/nand_lifecycle_sim.cpp src/storage.cpp LIBRARIES rtos_options)
 
@@ -114,6 +115,10 @@ rtos_host_warnings(script_vm_test)
 if(DOTNET_EXECUTABLE)
   add_test(NAME script_compiler COMMAND ${script_tool_COMMAND} self-test)
   set_tests_properties(script_compiler PROPERTIES TIMEOUT 30)
+  add_test(NAME mutate_tool COMMAND ${mutate_tool_COMMAND} self-test)
+  set_tests_properties(mutate_tool PROPERTIES TIMEOUT 30)
+  add_test(NAME mutate_anchors COMMAND ${mutate_tool_COMMAND} check "${CMAKE_SOURCE_DIR}")
+  set_tests_properties(mutate_anchors PROPERTIES TIMEOUT 30)
   set(nxr_bus_health_nxs "${CMAKE_BINARY_DIR}/bus_health.nxs")
   add_custom_command(
     OUTPUT "${nxr_bus_health_nxs}"
@@ -140,6 +145,15 @@ rtos_host_warnings(cameo_embed_test)
 add_test(NAME cameo_embed COMMAND cameo_embed_test)
 set_tests_properties(cameo_embed PROPERTIES TIMEOUT 120)
 rtos_memcheck(cameo_embed_test cameo_embed)
+
+# CRC-aware binary, bytecode, and UART stream fuzzers (ELF32, Cameo.Embed, Script VM, Monitor).
+add_executable(parsers_fuzz_test tests/parsers_fuzz.cpp src/elf_loader.cpp src/script_vm.cpp src/monitor.cpp)
+target_include_directories(parsers_fuzz_test PRIVATE include src tests)
+target_compile_definitions(parsers_fuzz_test PRIVATE RTOS_TRACE=1 RTOS_MONITOR=1 RTOS_CAMEO_EMBED=1)
+rtos_host_warnings(parsers_fuzz_test)
+add_test(NAME parsers_fuzz COMMAND parsers_fuzz_test)
+set_tests_properties(parsers_fuzz PROPERTIES TIMEOUT 120)
+rtos_memcheck(parsers_fuzz_test parsers_fuzz)
 
 find_program(NXR_DAFNY_EXECUTABLE NAMES dafny HINTS "$ENV{HOME}/.dotnet/tools")
 find_program(NXR_Z3_EXECUTABLE NAMES z3)

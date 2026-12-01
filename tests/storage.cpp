@@ -667,6 +667,48 @@ void test_exhaustive_power_cut_recovery() {
     }
 }
 
+void test_integrity_and_boundary_contracts() {
+    // 1. Exact max_file_bytes() accepted, max_file_bytes()+1 rejected (kills STORAGE_MAX_FILE_SIZE).
+    PowerCutFlash flash;
+    JournalFs<6, 8, 256> fs;
+    assert(fs.format(flash.backend()) == FsResult::ok);
+    const size_t max_len = fs.max_file_bytes();
+    std::vector<uint8_t> big(max_len + 1u, 0x5Au);
+    assert(fs.write_file(0u, big.data(), max_len + 1u) == FsResult::too_large);
+    assert(fs.write_file(0u, big.data(), max_len) == FsResult::ok);
+
+    // 2. Post-mount silent payload bit-rot rejected on read_file() (kills STORAGE_READ_PAYLOAD_CRC).
+    uint8_t rd[256]{};
+    size_t got_len = 0;
+    assert(fs.read_file(0u, rd, sizeof(rd), got_len) == FsResult::ok && got_len == max_len);
+    flash.mem[sizeof(RecordHeader) + 5u] ^= 0x80u;
+    assert(fs.read_file(0u, rd, sizeof(rd), got_len) == FsResult::corrupt);
+    flash.mem[sizeof(RecordHeader) + 5u] ^= 0x80u; // Restore
+    assert(fs.read_file(0u, rd, sizeof(rd), got_len) == FsResult::ok);
+
+    // 3. Header-only metadata tamper (erase_count flipped, payload & magic intact) rejected by header_crc32
+    //    on BOTH read_file() AND mount() (kills STORAGE_HDR_CRC).
+    flash.mem[offsetof(RecordHeader, erase_count)] ^= 0x01u;
+    assert(fs.read_file(0u, rd, sizeof(rd), got_len) == FsResult::corrupt);
+    JournalFs<6, 8, 256> remount;
+    assert(remount.mount(flash.backend()) == FsResult::ok);
+    assert(remount.read_file(0u, rd, sizeof(rd), got_len) == FsResult::not_found);
+
+    // 4. ParallelNandAdapter must report IoStatus::ecc_uncorrectable on 2-bit data upset (kills STORAGE_UNCORR_2BIT).
+    MockParallelNand nand(4u, 4u, 256u, 32u);
+    ParallelNandBus pbus{&nand, &MockParallelNand::write_cmd, &MockParallelNand::write_addr,
+                         &MockParallelNand::write_data, &MockParallelNand::read_data,
+                         &MockParallelNand::is_ready, 1000u};
+    ParallelNandAdapter padapt;
+    assert(padapt.initialize(pbus, 4u, 4u, 256u, 32u, true));
+    FlashBackend pb = padapt.backend();
+    uint8_t page[256]{};
+    for (size_t i = 0; i < 256u; ++i) page[i] = static_cast<uint8_t>(i ^ 0xA5u);
+    assert(pb.program_page(pb.context, 0u, 0u, page, 256u, nullptr, 0u) == IoStatus::ok);
+    nand.data[10u] ^= 0x03u; // 2 bits flipped in same byte -> uncorrectable
+    assert(pb.read_page(pb.context, 0u, 0u, rd, 256u, nullptr, 0u) == IoStatus::ecc_uncorrectable);
+}
+
 } // namespace
 
 int main() {
@@ -677,6 +719,7 @@ int main() {
     test_parallel_nor_adapter();
     test_wear_leveling_and_read_disturb();
     test_exhaustive_power_cut_recovery();
-    std::printf("PASS: storage (CRC32C, 2070-case Hamming SECDED, 4 flash adapters, dynamic+static WL, read-disturb scrub, 41-point power-cut recovery)\n");
+    test_integrity_and_boundary_contracts();
+    std::printf("PASS: storage (CRC32C, 2070-case Hamming SECDED, 4 flash adapters, dynamic+static WL, read-disturb scrub, 41-point power-cut recovery, integrity/boundary checks)\n");
     return 0;
 }

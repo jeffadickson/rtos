@@ -611,6 +611,157 @@ void test_rtl_protocol_and_irq_regressions(FlashSocHarness& soc) {
     assert(soc.dut.flash_irq == 0u);
 }
 
+/// Randomized AXI4-Lite protocol fuzzer: varies AW/W channel skew (-3..+3 cycles),
+/// BREADY/RREADY backpressure (0..3 cycles), valid/aliased/unaligned/OOB addresses,
+/// and all 4 SPI modes while verifying shadow-register integrity.
+void test_axi_protocol_fuzz(FlashSocHarness& soc) {
+    uint64_t rng = 0x5A17F02212345678ull;
+    auto next32 = [&]() -> uint32_t {
+        rng ^= rng >> 12;
+        rng ^= rng << 25;
+        rng ^= rng >> 27;
+        return static_cast<uint32_t>((rng * 0x2545F4914F6CDD1Dull) >> 32);
+    };
+
+    auto axi_write_skewed = [&](uint32_t addr, uint32_t data, int skew, int bready_delay) -> uint8_t {
+        // skew == 0: simultaneous; skew > 0: AW leads W; skew < 0: W leads AW
+        soc.dut.s_axi_awaddr = addr;
+        soc.dut.s_axi_wdata = data;
+        soc.dut.s_axi_wstrb = 0xFu;
+        soc.dut.s_axi_awvalid = (skew >= 0) ? 1 : 0;
+        soc.dut.s_axi_wvalid  = (skew <= 0) ? 1 : 0;
+        soc.dut.s_axi_bready  = 0;
+
+        bool aw_done = false, w_done = false;
+        int lead_cycles = (skew < 0) ? -skew : skew;
+        int b_wait = bready_delay;
+        for (int guard = 0; guard < 64; ++guard) {
+            if (guard == lead_cycles) {
+                if (!aw_done) soc.dut.s_axi_awvalid = 1;
+                if (!w_done)  soc.dut.s_axi_wvalid  = 1;
+            }
+            soc.dut.eval();
+            const bool aw_h = !aw_done && soc.dut.s_axi_awvalid && soc.dut.s_axi_awready;
+            const bool w_h  = !w_done  && soc.dut.s_axi_wvalid  && soc.dut.s_axi_wready;
+            const bool b_seen = aw_done && w_done && soc.dut.s_axi_bvalid;
+            if (b_seen) {
+                if (b_wait > 0) {
+                    --b_wait;
+                } else {
+                    soc.dut.s_axi_bready = 1;
+                    soc.dut.eval();
+                    const uint8_t resp = soc.dut.s_axi_bresp;
+                    soc.tick();
+                    soc.dut.s_axi_bready = 0;
+                    return resp;
+                }
+            }
+            soc.tick();
+            if (aw_h) { aw_done = true; soc.dut.s_axi_awvalid = 0; }
+            if (w_h)  { w_done  = true; soc.dut.s_axi_wvalid  = 0; }
+        }
+        assert(false && "AXI4-Lite fuzzed write deadlocked!");
+        return 2u;
+    };
+
+    auto axi_read_delayed = [&](uint32_t addr, int rready_delay, uint8_t& out_resp) -> uint32_t {
+        soc.dut.s_axi_araddr = addr;
+        soc.dut.s_axi_arvalid = 1;
+        soc.dut.s_axi_rready = 0;
+        bool ar_done = false;
+        int r_wait = rready_delay;
+        for (int guard = 0; guard < 64; ++guard) {
+            soc.dut.eval();
+            const bool ar_h = !ar_done && soc.dut.s_axi_arvalid && soc.dut.s_axi_arready;
+            if (ar_done && soc.dut.s_axi_rvalid) {
+                if (r_wait > 0) {
+                    --r_wait;
+                } else {
+                    soc.dut.s_axi_rready = 1;
+                    soc.dut.eval();
+                    const uint32_t val = soc.dut.s_axi_rdata;
+                    out_resp = soc.dut.s_axi_rresp;
+                    soc.tick();
+                    soc.dut.s_axi_rready = 0;
+                    return val;
+                }
+            }
+            soc.tick();
+            if (ar_h) { ar_done = true; soc.dut.s_axi_arvalid = 0; }
+        }
+        assert(false && "AXI4-Lite fuzzed read deadlocked!");
+        return 0u;
+    };
+
+    // Shadow model of safe writable timing registers across ONFI (0x101C) and CFI (0x2018)
+    uint32_t shadow_onfi_timing = 0x00010201u;
+    uint32_t shadow_cfi_timing  = 0x00010201u;
+    assert(axi_write_skewed(kDefaultBase + kOnfiNandOff + 0x1Cu, shadow_onfi_timing, 0, 0) == 0u);
+    assert(axi_write_skewed(kDefaultBase + kCfiNorOff   + 0x18u, shadow_cfi_timing,  0, 0) == 0u);
+
+    for (uint32_t i = 0; i < 300u; ++i) {
+        const int skew = static_cast<int>(next32() % 7u) - 3;       // -3..+3 cycles
+        const int delay = static_cast<int>(next32() % 4u);          // 0..3 cycles backpressure
+        const uint32_t kind = next32() % 6u;
+        uint8_t resp = 0u;
+
+        if (kind == 0u) {
+            // Valid ONFI timing write + readback under random skew & backpressure
+            const uint32_t v = (1u + (next32() % 4u)) | ((1u + (next32() % 4u)) << 8) | ((1u + (next32() % 4u)) << 16);
+            assert(axi_write_skewed(kDefaultBase + kOnfiNandOff + 0x1Cu, v, skew, delay) == 0u);
+            shadow_onfi_timing = v;
+            assert(axi_read_delayed(kDefaultBase + kOnfiNandOff + 0x1Cu, delay, resp) == shadow_onfi_timing && resp == 0u);
+        } else if (kind == 1u) {
+            // Valid CFI timing write + readback
+            const uint32_t v = (1u + (next32() % 4u)) | ((1u + (next32() % 4u)) << 8) | ((1u + (next32() % 4u)) << 16);
+            assert(axi_write_skewed(kDefaultBase + kCfiNorOff + 0x18u, v, skew, delay) == 0u);
+            shadow_cfi_timing = v;
+            assert(axi_read_delayed(kDefaultBase + kCfiNorOff + 0x18u, delay, resp) == shadow_cfi_timing && resp == 0u);
+        } else if (kind == 2u) {
+            // Aliased invalid offset write (must SLVERR and NEVER mutate shadow timing!)
+            const uint32_t alias_hi = (1u + (next32() % 15u)) << 8;
+            const uint32_t bad_addr = (next32() & 1u)
+                ? (kDefaultBase + kOnfiNandOff + alias_hi + 0x1Cu)
+                : (kDefaultBase + kCfiNorOff   + alias_hi + 0x18u);
+            assert(axi_write_skewed(bad_addr, next32(), skew, delay) == 2u);
+            assert(axi_read_delayed(kDefaultBase + kOnfiNandOff + 0x1Cu, delay, resp) == shadow_onfi_timing && resp == 0u);
+            assert(axi_read_delayed(kDefaultBase + kCfiNorOff   + 0x18u, delay, resp) == shadow_cfi_timing  && resp == 0u);
+        } else if (kind == 3u) {
+            // Unaligned address read or write (must SLVERR!)
+            const uint32_t mis = 1u + (next32() % 3u);
+            const uint32_t addr = kDefaultBase + kSubsysInfoOff + mis;
+            if (next32() & 1u) {
+                assert(axi_write_skewed(addr, next32(), skew, delay) == 2u);
+            } else {
+                (void)axi_read_delayed(addr, delay, resp);
+                assert(resp == 2u);
+            }
+        } else if (kind == 4u) {
+            // Read-only SUBSYS_INFO write (SLVERR) + MAGIC readback (OKAY)
+            assert(axi_write_skewed(kDefaultBase + kSubsysInfoOff + (next32() & 1u ? 0x00u : 0x04u), next32(), skew, delay) == 2u);
+            assert(axi_read_delayed(kDefaultBase + kSubsysInfoOff + 0x00u, delay, resp) == kSubsysMagic && resp == 0u);
+        } else {
+            // Out-of-window address (SLVERR)
+            const uint32_t oob = 0x30000000u + ((next32() & 0xFFu) << 2);
+            if (next32() & 1u) assert(axi_write_skewed(oob, next32(), skew, delay) == 2u);
+            else { (void)axi_read_delayed(oob, delay, resp); assert(resp == 2u); }
+        }
+    }
+
+    // Verify all 4 SPI modes (0, 1, 2, 3) pass JEDEC ID + same-edge hold-time check!
+    const AxiBus bus = soc.axi_bus();
+    for (uint8_t m = 0; m < 4u; ++m) {
+        AxiSpiMaster drv;
+        assert(drv.initialize(bus, kDefaultBase + kSpiWindowOff, 0u, static_cast<uint16_t>(1u + (m & 1u)), m));
+        soc.spi0_nor.set_mode(m);
+        SerialNorAdapter nor;
+        assert(nor.initialize(drv.spi_bus(), 8u, 4u, 256u));
+        uint8_t id[3]{};
+        assert(nor.read_jedec_id(id) && id[0] == 0xEFu && id[1] == 0x40u && id[2] == 0x18u);
+    }
+    soc.spi0_nor.set_mode(0u);
+}
+
 } // namespace
 
 int main() {
@@ -633,6 +784,7 @@ int main() {
     assert(soc.axi_write(kDefaultBase + kSubsysInfoOff + 0x00u, 0x1234u) == 2u); // RO register
 
     test_rtl_protocol_and_irq_regressions(soc);
+    test_axi_protocol_fuzz(soc);
 
     const AxiBus bus = soc.axi_bus();
 
@@ -690,10 +842,18 @@ int main() {
     assert(nb_hw.hw_ecc_reset != nullptr && nb_hw.hw_ecc_read != nullptr);
 
     // Prove Verilog HW 22-bit Hamming-256 ECC engine is bit-exact with software hamming256_encode()!
+    // Include single-bit basis blocks for all 8 bit positions (b[0]..b[7]) so every parity tap has odd popcount!
     uint8_t test_block[256]{};
-    for (uint32_t seed = 1; seed <= 5; ++seed) {
-        for (size_t i = 0; i < 256; ++i) {
-            test_block[i] = static_cast<uint8_t>((i * 37u + seed * 113u) ^ (i >> 1));
+    for (uint32_t tc = 0; tc < 13u; ++tc) {
+        if (tc < 8u) {
+            std::memset(test_block, 0, sizeof(test_block));
+            test_block[(tc * 31u + 5u) & 0xFFu] = static_cast<uint8_t>(1u << tc);
+        } else {
+            const uint32_t seed = tc - 7u;
+            for (size_t i = 0; i < 256; ++i) {
+                test_block[i] = static_cast<uint8_t>((i * 37u + seed * 113u) ^ (i >> 1));
+            }
+            test_block[0] ^= 0xFFu; // Break bijective even-parity symmetry on bit 7
         }
         onfi_drv.hw_ecc_reset();
         nb_hw.write_cmd(nb_hw.context, 0x80u);

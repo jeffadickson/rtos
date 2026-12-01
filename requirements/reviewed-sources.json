@@ -1,7 +1,7 @@
 {
   ".clang-tidy": "17b0815b6dfca1d7c62b831ee5da3c32b7d34efafb8ecda09dfb757d3aec13f5",
   "AGENTS.md": "6f824d5519abf7e3b3bee28094c41a05ee850eeac4c767926e764860f0582cfa",
-  "CMakeLists.txt": "bea786652718919107ec4263bd0063629a2760574d3914435c6230178d5816be",
+  "CMakeLists.txt": "1bed6478f8b371bb029e445904ada0e250fc0607deb2f9b8fa67909719dbda18",
   "CMakePresets.json": "c9929ca8f26b8aa9a37b93e8134858be24507699787e371ba18c9eaf4458fe0b",
   "cmake/arm-mps2-toolchain.cmake": "e7786b9d7d25f5816236c11d3aa5c2db2f1412fc0a278b0186f2d89bce7cc0ec",
   "cmake/arm-simulation.cmake": "7aa8be5bf7d40a9ebfcde5ed0f542b20eabf64fb611e3cf43198fb08ee1aa843",
@@ -10,7 +10,7 @@
   "cmake/dependencies.cmake": "286df0c7afd6419011cc0b0f146a72b5e88147034f71a544e2c5db5ce0fdab80",
   "cmake/firmware.cmake": "5ea39405eafb583a7231518a4fe9fabdb413156b58e88ad3bd10287c444a88ce",
   "cmake/host-memory.cmake": "61a058cf805215216865549686827072dff15576b16e2d1ceb766d638f65ee9a",
-  "cmake/host-tests.cmake": "28985cf673edb242d4e97b15e8275366ffebe576bc4d40c21dd7330302deae7b",
+  "cmake/host-tests.cmake": "be7cf71b6690258c7d7d36f45a2aa8d8732084c57b428b968a0ff34cb932d9b4",
   "cmake/host-tools.cmake": "933955b83a663dca49edd11c6c1873ebd49870f3c4a7f7fe61ecd4e4bdd75bdf",
   "cmake/microblaze-toolchain.cmake": "4d6f4f005def35abd85b33aa34a68a176fc3f8bb35494451899a30b8a305350c",
   "cmake/modules.cmake": "3a22fd90d59fc87fc8e03febb526f89be1464b74ccc9fdacb84699aa8f88fb92",
