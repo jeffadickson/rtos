@@ -120,6 +120,10 @@ Result Mutex::recover_after_quiescence() {
 
 MutexInfo Mutex::snapshot() const {
     detail::Critical critical;
-    return {owner_, waiters_.size(), faulted_};
+    MutexInfo info{owner_, waiters_.size(), faulted_};
+#if RTOS_THREAD_POOL
+    if (owner_) info.owner_generation = owner_->generation;
+#endif
+    return info;
 }
 } // namespace rtos

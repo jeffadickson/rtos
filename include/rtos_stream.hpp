@@ -19,8 +19,10 @@ struct StreamInfo {
 };
 
 /** @brief Static circular byte stream with scheduler-aware wait queues and ISR endpoints. */
-template<size_t Capacity>
+// Trigger controls wakeups only. Nonblocking reads may still drain partial data.
+template<size_t Capacity, size_t Trigger = 1>
 class StreamBuffer {
+    static_assert(Trigger >= 1 && Trigger <= Capacity);
     static_assert(Capacity >= 8 && Capacity <= 65536, "StreamBuffer capacity must be 8..65536 bytes");
     uint8_t data_[Capacity]{};
     size_t head_{};
@@ -41,7 +43,7 @@ class StreamBuffer {
         if (used_ > high_water_) high_water_ = used_;
         if (n < len && drops_ != UINT32_MAX) ++drops_;
         if (n > 0) {
-            while (used_) {
+            while (used_ >= Trigger) {
                 auto* t = readers_.best();
                 if (!t) break;
                 auto& request = *static_cast<Read*>(t->wait.data);
@@ -98,7 +100,7 @@ public:
         if (!detail::calling_thread()) return Result::context;
         if (timeout > MaxWait) return Result::invalid;
         if (capacity == 0) return Result::ok;
-        if (used_ == 0) {
+        if (used_ == 0 || (timeout && used_ < Trigger)) {
             if (timeout == 0) return Result::empty;
             Read request{static_cast<uint8_t*>(output), capacity, read_bytes};
             return readers_.wait(timeout, &request);

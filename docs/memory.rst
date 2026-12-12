@@ -32,18 +32,20 @@ Names and arguments are borrowed; keep their storage alive too.
 Stack sizing
 ------------
 
-A thread stack holds application calls, a 144-byte trap frame, and C++ kernel
-trap calls including any compiler arithmetic helpers. 512 bytes is an accepted
+Budget for application calls and the port-specific saved frame. Ordinary
+RV32 frames take 144 bytes on the thread stack. Protected RV32 traps use
+a trusted exception stack and save context in the control block. Cortex-M3
+uses a 72-byte frame plus possible alignment padding. Account for handler
+call depth separately on the exception stack. 512 bytes is an accepted
 minimum, not a workload sizing recommendation. Begin with at least 1024 bytes,
 inspect generated ``.su`` stack-usage files, analyze worst-case call depth,
 and test maximum interrupt timing and application paths. Recursion and large
 automatic arrays complicate bounded analysis.
 
-The optional guard writes a sentinel into the lowest stack word and checks it
-at trap scheduling boundaries and in diagnostics. A corrupt sentinel halts
-when detected. A large write or stack jump can miss the sentinel; corruption
-may already have occurred before any trap. No MPU/MMU isolation or high-water
-scanning is provided. Guards do not make undersized stacks safe.
+Software guards cover the lowest four words. Hardware protection reserves
+eight. Dispatch checks the sentinels, but a stack jump can skip them.
+Optional watermark scanning estimates usage. See :doc:`protection` for
+hardware boundaries and reuse of permanent pool storage.
 
 Memory map
 ----------

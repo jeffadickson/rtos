@@ -101,6 +101,9 @@ rtos_host_test(safe_concurrency_test NAME safe_concurrency SYNC SOURCES tests/sa
 rtos_host_test(smp_selection_test NAME smp_selection SOURCES tests/smp_selection.cpp)
 target_compile_definitions(smp_selection_test PRIVATE RTOS_CPU_COUNT=2 RTOS_SMP=1)
 # Match Thread layout across the trap fixture and synchronization implementation.
+rtos_host_test(lifecycle_test NAME lifecycle SYNC SOURCES tests/lifecycle.cpp src/sync.cpp src/mutex.cpp)
+target_include_directories(lifecycle_test PRIVATE tests/port_model)
+target_compile_definitions(lifecycle_test PRIVATE RTOS_THREAD_POOL=1 RTOS_NOTIFY_SLOTS=4 RTOS_STACK_WATERMARK=1)
 rtos_host_test(trap_review_test NAME trap_review SYNC SOURCES tests/trap_review.cpp src/sync.cpp src/mutex.cpp)
 target_include_directories(trap_review_test PRIVATE tests/port_model)
 target_compile_definitions(trap_review_test PRIVATE RTOS_TRACE=1 RTOS_STACK_WATERMARK=1

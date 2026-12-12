@@ -31,8 +31,8 @@ Phase 2: Fault Containment & WCET Watchdog
 
 * **Hardware stack guard** (``RTOS_HW_PROTECT=1``): configures a 32-byte
   read-only region on an MPU-equipped Cortex-M3. This detects stores into
-  that region only. RISCue rejects this option because unlocked PMP entries
-  do not protect M-mode tasks and locked entries cannot follow task switches.
+  that region only. RV32 locks one permanent PMP entry per stack at boot.
+  See :doc:`protection` for hardware requirements and exclusions.
 * **WCET budget watchdog** (``RTOS_BUDGET_WATCHDOG=1``):
   ``rtos::set_execution_budget()`` bounds continuous execution cycles per
   thread. Overruns transition the thread to ``State::quarantined``, abandon

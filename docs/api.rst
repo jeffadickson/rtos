@@ -5,6 +5,9 @@ Public header: ``include/rtos.hpp``. The catalogue ports use single-hart thread/
 context operations. None is approved for use from an ISR. Thread fields are
 kernel-owned after registration: application code must not mutate them directly.
 
+See :doc:`protection` for the optional user ABI, pool handles, startup
+callbacks and indexed notification contracts, including ISR restrictions.
+
 Public types
 ------------
 

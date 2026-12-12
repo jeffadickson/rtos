@@ -3,7 +3,7 @@
  * The frame is 36 words / 144 bytes; xN occupies byte offset 4*N, except x0 is
  * unused. mepc is at 128, mstatus at 132, and 136..143 are alignment padding.
  * initialize_context() in rtos_port.hpp must construct exactly this layout.
- * Traps use the interrupted stack; the boot stack is used before first dispatch.
+ * Protected traps swap stacks first. Ordinary traps save on the interrupted stack.
  * Hardware clears MIE on entry. Nested traps, FP/vector state and TLS are not
  * supported. This handler must never enable interrupts before mret.
  */
@@ -11,6 +11,10 @@
 .balign 4                     /* Direct mtvec requires the low two address bits clear. */
 .global rtos_vector           /* Referenced by port::install_vector(). */
 rtos_vector:
+#if RTOS_HW_PROTECT
+ /* Never store through an application-controlled stack pointer in M mode. */
+ csrrw sp,mscratch,sp
+#endif
  addi sp,sp,-144              /* Reserve a frame, preserving 16-byte ABI alignment. */
  sw x1,4(sp)                  /* ra: interrupted return address, before call overwrites it. */
  sw x3,12(sp)                 /* gp: small-data global pointer. */
@@ -42,15 +46,29 @@ rtos_vector:
  sw x29,116(sp)               /* t4: caller-saved temporary. */
  sw x30,120(sp)               /* t5: caller-saved temporary. */
  sw x31,124(sp)               /* t6: caller-saved temporary. */
+#if RTOS_HW_PROTECT
+ csrr t0,mscratch
+ sw t0,8(sp)
+ addi t0,sp,144
+ csrw mscratch,t0
+ .option push
+ .option norelax
+ la gp,__global_pointer$
+ .option pop
+ li tp,0
+#else
  addi t0,sp,144               /* Recover x2/sp as it was before frame reservation. */
  sw t0,8(sp)                  /* Store the original sp in x2's canonical slot. */
+#endif
  csrr t0,mepc                 /* Hardware continuation PC (the ECALL address for yield). */
  sw t0,128(sp)                /* C++ advances this word by four only for ECALL. */
  csrr t0,mstatus              /* Trap-entry MIE=0; MPIE retains the prior interrupt state. */
  sw t0,132(sp)                /* Keep this thread's return mode and interrupt state. */
  mv a0,sp                     /* C ABI argument 0: interrupted frame pointer. */
  csrr a1,mcause               /* C ABI argument 1: complete cause, including interrupt bit. */
+#if !RTOS_HW_PROTECT
  csrr sp,mscratch             /* Run kernel C++ on dedicated trap stack, isolating thread stacks. */
+#endif
  call rtos_trap               /* Save/account/select; returns the next frame in a0. */
  mv sp,a0                     /* Switch to selected thread frame after C++ unwinds. */
  lw t0,128(sp)                /* Read the selected thread's continuation PC. */
@@ -88,4 +106,4 @@ rtos_vector:
  lw x30,120(sp)               /* Restore t5. */
  lw x31,124(sp)               /* Restore t6. */
  lw sp,8(sp)                  /* Restore sp LAST: every earlier load uses the frame base. */
- mret                         /* Resume mepc in M mode; MPIE becomes MIE atomically. */
+ mret                         /* Resume mepc in saved mode; MPIE becomes MIE atomically. */

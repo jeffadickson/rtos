@@ -166,3 +166,21 @@ static_assert(RTOS_SMP == 0 || RTOS_SMP == 1);
 static_assert(!RTOS_SMP || RTOS_CPU_COUNT == 2);
 static_assert(RTOS_CPU_COUNT == 1 || (!RTOS_FLIGHT_BUILD && !RTOS_HW_SCHED &&
               !RTOS_TICKLESS && !RTOS_HW_PROTECT), "Unsupported multicore profile");
+
+#ifndef RTOS_THREAD_POOL
+#define RTOS_THREAD_POOL 0
+#endif
+#ifndef RTOS_USER_MODE
+#define RTOS_USER_MODE 0
+#endif
+#ifndef RTOS_NOTIFY_SLOTS
+#define RTOS_NOTIFY_SLOTS 1
+#endif
+static_assert(RTOS_THREAD_POOL == 0 || RTOS_THREAD_POOL == 1);
+static_assert(RTOS_USER_MODE == 0 || RTOS_USER_MODE == 1);
+static_assert(RTOS_NOTIFY_SLOTS >= 1 && RTOS_NOTIFY_SLOTS <= 4);
+static_assert(!RTOS_THREAD_POOL || (RTOS_SYNC && !RTOS_FLIGHT_BUILD && !RTOS_HW_SCHED),
+              "Slot reuse requires software scheduling, synchronization and non-flight builds");
+static_assert(!RTOS_USER_MODE || (RTOS_HW_PROTECT && RTOS_CPU_COUNT == 1 && !RTOS_HW_SCHED),
+              "User tasks require the single-CPU protected software port");
+static_assert(!RTOS_HW_PROTECT || RTOS_STACK_GUARD, "Protected builds require stack sentinels");

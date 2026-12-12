@@ -4,9 +4,18 @@ ENTRY(_start)
 PROVIDE(__boot_stack_bytes = 4096);
 /* Under -ffreestanding Clang mangles int main() as _Z4mainv per [basic.start.main]. */
 PROVIDE(main = _Z4mainv);
-MEMORY { RAM (rwx) : ORIGIN = 0, LENGTH = 0x7f00 }
+MEMORY { RAM (rwx) : ORIGIN = DEFINED(__virt_ram) ? 0x80000000 : 0, LENGTH = DEFINED(__virt_ram) ? 0x40000 : 0x7f00 }
 SECTIONS {
  .text : { KEEP(*(.text.start)) *(.text*) } > RAM
+ /* Empty in privileged-only images. Isolate the entire RX page from kernel text. */
+ .user_text : {
+   _user_start = .;
+   KEEP(*(.user_first))
+   KEEP(*(.user_text .user_text.*))
+   _user_end = .;
+   . = _user_end == _user_start ? . : ALIGN(4096);
+ } > RAM
+ ASSERT(_user_end - _user_start <= 4096, "User text exceeds one page")
  .rodata : { *(.rodata*) } > RAM
  .data : { . = ALIGN(16); PROVIDE(__global_pointer$ = . + 0x800); *(.data*) *(.sdata*) } > RAM
  .init_array : { KEEP(*(.init_array .init_array.* .ctors .ctors.*)) } > RAM

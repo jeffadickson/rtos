@@ -63,6 +63,21 @@ public static class Program
     public static readonly MutantSpec[] Catalog =
     [
         // --- Filesystem & ECC (include/rtos_storage.hpp, src/storage.cpp) ---
+        new("POOL_GENERATION", "lifecycle", "include/rtos_thread_pool.hpp",
+            "h.generation == slots_[h.slot].generation", "true",
+            "lifecycle_test", "^lifecycle$", "Accept a superseded handle"),
+        new("POOL_OWNER", "lifecycle", "include/rtos_thread_pool.hpp",
+            "h.owner == this", "true",
+            "lifecycle_test", "^lifecycle$", "Ignore pool identity"),
+        new("POOL_ACTIVE", "lifecycle", "include/rtos_thread_pool.hpp",
+            "&t != detail::calling_thread() &&", "",
+            "lifecycle_test", "^lifecycle$", "Allow reclamation during exit"),
+        new("INIT_ORDER", "lifecycle", "include/rtos_init.hpp",
+            "steps[i-1].order >= steps[i].order", "steps[i-1].order > steps[i].order",
+            "lifecycle_test", "^lifecycle$", "Allow duplicate initialization orders"),
+        new("STREAM_TRIGGER", "lifecycle", "include/rtos_stream.hpp",
+            "while (used_ >= Trigger)", "while (used_ > 0)",
+            "rtos_gaps_test", "^rtos_gaps$", "Wake below configured threshold"),
         new("STORAGE_HDR_CRC", "storage", "include/rtos_storage.hpp",
             "h.header_crc32 == compute_header_crc(h);",
             "true;",
@@ -280,7 +295,7 @@ public static class Program
         Console.Error.WriteLine("Usage:");
         Console.Error.WriteLine("  NexRT.Mutate self-test");
         Console.Error.WriteLine("  NexRT.Mutate check <repo-root>");
-        Console.Error.WriteLine("  NexRT.Mutate run <repo-root> <build-dir> [--suite all|storage|services|elf|script|monitor|rtl] [--timeout-sec 20]");
+        Console.Error.WriteLine("  NexRT.Mutate run <repo-root> <build-dir> [--suite all|lifecycle|storage|services|elf|script|monitor|rtl] [--timeout-sec 20]");
     }
 
     private static int RunSelfTest()

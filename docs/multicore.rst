@@ -109,12 +109,11 @@ and the `ELF psABI <https://riscv-non-isa.github.io/riscv-elf-psabi-doc/>`_.
   pending IPC and the budget callback reads the hardware slice. These paths
   were compile-checked. RTL/model tests do not execute the firmware against
   that peripheral. See :doc:`hardware-scheduler` for the rejected banked
-  trap and M-mode PMP options.
-* Retain C++26 and boot sealing. ThreadPool and restart need generation
-  handles, stack quiescence, state scrub and hardware reset semantics.
-  Use pre-created workers for transient jobs. PollSet, slab queues, ordered
-  subsystem initialization, user mode, preemption locks, indexed notifications,
-  generic PLIC/CLIC support and stream trigger levels remain proposals.
+  trap option. See :doc:`protection` for single-CPU PMP and user mode.
+* Boot-reserved pool handles support restart on the software scheduler.
+  Indexed notifications, stream trigger levels and explicit startup tables
+  are optional. PollSet, slab queues, preemption locks and generic PLIC/CLIC
+  support remain proposals.
 
 Verification
 ------------

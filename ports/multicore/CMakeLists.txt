@@ -8,7 +8,7 @@ set(RTOS_MULTIPROCESSING both CACHE STRING "Select amp, smp, or both")
 if(NOT RTOS_MULTIPROCESSING MATCHES "^(amp|smp|both)$")
   message(FATAL_ERROR "Choose amp, smp or both")
 endif()
-if(RTOS_FLIGHT_BUILD OR RTOS_HW_SCHED OR RTOS_HW_PROTECT OR RTOS_TICKLESS OR RTOS_RISCUE_BANKED)
+if(RTOS_USER_MODE OR RTOS_FLIGHT_BUILD OR RTOS_HW_SCHED OR RTOS_HW_PROTECT OR RTOS_TICKLESS OR RTOS_RISCUE_BANKED)
   message(FATAL_ERROR "Unsupported option for dual-core QEMU")
 endif()
 enable_testing()
@@ -21,6 +21,11 @@ find_program(QEMU_ARM qemu-system-aarch64 REQUIRED)
 execute_process(COMMAND ${GCC_RV} -march=rv32im -mabi=ilp32 -print-libgcc-file-name
     OUTPUT_VARIABLE LIBGCC OUTPUT_STRIP_TRAILING_WHITESPACE COMMAND_ERROR_IS_FATAL ANY)
 get_filename_component(root "../.." ABSOLUTE)
+option(RTOS_THREAD_POOL "Allow boot-reserved slot reuse" OFF)
+set(RTOS_NOTIFY_SLOTS 1 CACHE STRING "Notification slots per task")
+if(NOT RTOS_NOTIFY_SLOTS MATCHES "^[1-4]$")
+  message(FATAL_ERROR "Choose 1..4 notification slots")
+endif()
 set(app "${root}/examples/multicore.cpp" CACHE FILEPATH "Application defining multicore_main")
 file(GLOB_RECURSE headers CONFIGURE_DEPENDS ${root}/include/*.hpp ${root}/src/*.hpp)
 foreach(arch IN ITEMS arm rv)
@@ -64,7 +69,7 @@ foreach(arch IN ITEMS arm rv)
       add_custom_command(OUTPUT ${name}.elf ${name}.bin
       COMMAND ${CLANG} ${flags} --ld-path=${LLD} -O2 -g -ffreestanding -nostdlib
         -fno-exceptions -fno-rtti -fno-unwind-tables -fno-asynchronous-unwind-tables
-        -Wall -Wextra -Werror -std=c++26 -DRTOS_TRACE=1 -DRTOS_SYNC=1 -DRTOS_CPU_COUNT=2
+        -Wall -Wextra -Werror -std=c++26 -DRTOS_THREAD_POOL=$<BOOL:${RTOS_THREAD_POOL}> -DRTOS_NOTIFY_SLOTS=${RTOS_NOTIFY_SLOTS} -DRTOS_TRACE=1 -DRTOS_SYNC=1 -DRTOS_CPU_COUNT=2
         -DSECONDARY=$<STREQUAL:${image},secondary>
         -DRTOS_SMP=$<STREQUAL:${mode},smp> -DRTOS_AMP=$<STREQUAL:${mode},amp>
         -I. -I${root}/include -I${root}/src ${sources}

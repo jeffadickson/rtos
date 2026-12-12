@@ -4,7 +4,7 @@
  * Handler C++ uses the separate boot/MSP stack; application frames stay on PSP.
  * SVC priority 0 permits synchronous blocking with BASEPRI=0x80; SysTick is
  * priority 0x80. Kernel handlers do not nest. NVIC lines share SysTick priority.
- * No FP, privilege changes, TLS or arbitrary nested exception support exists.
+ * No FP, TLS or arbitrary nested exception support exists.
  */
 .syntax unified
 .cpu cortex-m3
@@ -28,6 +28,19 @@ External_Handler:
 SysTick_Handler:
  movs r1,#15                 /* rtos_trap cause: timer tick. */
 arm_context:
+#if RTOS_USER_MODE
+ /* Never perform privileged software stacking through an unchecked PSP.
+    Validate on MSP while retaining the interrupted callee-saved registers. */
+ tst lr,#4
+ beq 1f
+ push {r0,r1,r2,lr}
+ mrs r0,psp
+ bl rtos_valid_psp
+ cmp r0,#0
+ pop {r0,r1,r2,lr}
+ beq MemManage_Handler
+1:
+#endif
  tst lr,#4                   /* EXC_RETURN bit 2 selects the interrupted stack. */
  ite eq
  mrseq r0,msp                /* Initial SVC comes from bootstrap on MSP. */
@@ -39,6 +52,18 @@ arm_context:
  tst lr,#4
  it eq
  msreq msp,r0                /* Keep bootstrap frame clear of the C++ handler stack. */
+ b dispatch
+#if RTOS_USER_MODE
+.global MemManage_Handler
+.type MemManage_Handler,%function
+.thumb_func
+MemManage_Handler:
+ tst lr,#4
+ beq rtos_arm_fault
+ movs r0,#0                  /* Do not consume a partially stacked frame. */
+ movs r1,#4
+#endif
+dispatch:
  movs r2,#0x80
  msr basepri_max,r2          /* Serialize scheduler state while selecting a frame. */
  dsb

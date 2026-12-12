@@ -39,6 +39,10 @@ struct Scheduler {
     }
     bool overlaps_control(uintptr_t begin, size_t bytes) const {
         for (unsigned i=0; i<count; ++i) {
+#if RTOS_THREAD_POOL
+            if (threads[i]->pool && ranges_overlap(begin,bytes,
+                    reinterpret_cast<uintptr_t>(threads[i]->pool),threads[i]->pool_extent)) return true;
+#endif
             const auto control = reinterpret_cast<uintptr_t>(threads[i]);
             if (ranges_overlap(begin,bytes,control,sizeof(Thread))) return true;
         }

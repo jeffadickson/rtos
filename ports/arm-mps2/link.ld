@@ -8,6 +8,14 @@ MEMORY { CODE (rx) : ORIGIN = 0, LENGTH = 256K
 SECTIONS {
  .vectors : { KEEP(*(.vectors)) } > CODE
  .text : { *(.text*) *(.rodata*) } > CODE
+ .user_text : {
+   _user_start = .;
+   KEEP(*(.user_first))
+   KEEP(*(.user_text .user_text.*))
+   _user_end = .;
+   . = _user_end == _user_start ? . : ALIGN(4096);
+ } > CODE
+ ASSERT(_user_end - _user_start <= 4096, "User text exceeds one page")
  .ARM.extab : { *(.ARM.extab*) } > CODE
  .ARM.exidx : { *(.ARM.exidx*) } > CODE
  .data : { *(.data*) } > RAM

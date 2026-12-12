@@ -74,15 +74,12 @@ inline void enable_timer() {
 }
 /// Enable MEIE (bit 11) for a registered external peripheral IRQ handler.
 inline void enable_external_irq() { asm volatile("csrs mie, %0" :: "r"(0x800u) : "memory"); }
-// Unlocked PMP rules do not restrict M-mode. Locking would also prevent
-// the next context switch from changing the guard. Refuse false protection.
-static_assert(!RTOS_HW_PROTECT, "RISCue M-mode cannot enforce a per-thread PMP guard");
 static_assert(!RTOS_RISCUE_BANKED, "Banked trap ABI needs a dedicated kernel bank and atomic mret selection");
 inline void configure_protection(uintptr_t, size_t) {}
 /// A synchronous 32-bit ECALL traps even with MIE clear; memory clobber orders RAM.
 inline void reschedule() { asm volatile("ecall" ::: "memory"); }
 /// Machine-mode ECALL: exception code 11, interrupt bit clear.
-inline bool is_yield(uint32_t cause) { return cause==11; }
+inline bool is_yield(uint32_t cause) { return cause==11 || (RTOS_USER_MODE && cause==8); }
 /// Machine timer: interrupt bit 31 set plus exception code 7.
 inline bool is_tick(uint32_t cause) { return cause==0x80000007u; }
 /// Machine external interrupt: interrupt bit 31 set plus exception code 11.
@@ -90,3 +87,7 @@ inline bool is_external_irq(uint32_t cause) { return cause==0x8000000bu; }
 /// Skip only ECALL's four bytes; a timer trap retains the interrupted PC.
 inline void resume_after_yield(uint32_t* frame) { frame[32]+=4; }
 }
+
+#if RTOS_HW_PROTECT
+#include "pmp.hpp"
+#endif

@@ -11,7 +11,14 @@
 arm_vectors:
  .word _stack_top            /* Initial MSP, reserved by the linker. */
  .word Reset_Handler         /* Thumb reset entry. */
- .rept 9
+ .word rtos_arm_fault        /* NMI */
+ .word rtos_arm_fault        /* HardFault */
+#if RTOS_USER_MODE
+ .word MemManage_Handler
+#else
+ .word rtos_arm_fault
+#endif
+ .rept 6
  .word rtos_arm_fault        /* NMI, faults and reserved core vectors fail closed. */
  .endr
  .word SVC_Handler           /* Exception 11: synchronous yield/block. */

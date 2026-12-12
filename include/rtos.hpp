@@ -31,6 +31,19 @@ enum class State : uint8_t { unused, ready, sleeping, finished, blocked, quarant
 struct Thread {
     /// Saved frame belongs to the port; entry/argument are the application call.
     uint32_t* context{};
+#if RTOS_THREAD_POOL
+    const void* pool{};
+    size_t pool_extent{}; // Includes free-list metadata and alignment padding.
+    uint32_t generation{};
+#endif
+#if RTOS_USER_MODE
+    bool user{};
+    uint32_t fault_cause{};
+#endif
+#if RTOS_HW_PROTECT && defined(__riscv)
+    // Trap frames live in privileged storage even for a forged user SP.
+    alignas(16) uint32_t saved[36]{};
+#endif
 #if RTOS_SMP
     uint8_t affinity{3};       // Boot mask, bit n permits execution on CPU n.
     unsigned suspended_depth{}; // Critical nesting travels with a migrated frame.
@@ -52,6 +65,11 @@ struct Thread {
     uint32_t notify_value{};
     bool notify_pending{};
     bool waiting_notify{};
+#if RTOS_NOTIFY_SLOTS > 1
+    uint8_t waiting_slot{};
+    uint32_t extra_values[RTOS_NOTIFY_SLOTS-1]{};
+    bool extra_pending[RTOS_NOTIFY_SLOTS-1]{};
+#endif
 #endif
     State state{State::unused};
 #if RTOS_HW_SCHED
@@ -80,7 +98,7 @@ enum class NotifyAction : uint8_t { set_bits, overwrite, increment };
  * The compile-time minimum is a layout check, not a proven application bound.
  * Budget call chains, formatter scratch and trap/C++ handler use separately.
  */
-template<size_t Bytes> struct alignas(16) Stack {
+template<size_t Bytes> struct alignas(RTOS_HW_PROTECT ? 32 : 16) Stack {
     static_assert(Bytes >= 512 && Bytes % 16 == 0);
     uint32_t words[Bytes / 4]{};
 };
@@ -141,6 +159,10 @@ bool sleep_for(Tick ticks);
  */
 bool sleep_until(Tick& next_wake, Tick period);
 #if RTOS_SYNC
+/// Index zero retains the original API. A waiter selects exactly one slot.
+detail::WaitResult notify_at(Thread&, unsigned index, uint32_t, NotifyAction = NotifyAction::set_bits);
+detail::WaitResult notify_at_from_isr(Thread&, unsigned index, uint32_t, NotifyAction = NotifyAction::set_bits);
+detail::WaitResult wait_notification_at(unsigned index, uint32_t&, Tick timeout = 0, uint32_t clear_mask = UINT32_MAX);
 /// Deliver a lightweight 32-bit direct-to-task notification from thread context.
 detail::WaitResult notify(Thread& target, uint32_t value, NotifyAction action = NotifyAction::set_bits);
 /// Deliver a lightweight 32-bit direct-to-task notification from ISR context.
@@ -159,6 +181,13 @@ bool set_priority(Thread&, uint8_t priority);
 struct ThreadInfo {
     /// Borrowed identities and names remain valid for the kernel lifetime.
     const Thread* id{};
+#if RTOS_THREAD_POOL
+    uint32_t generation{};
+#endif
+#if RTOS_USER_MODE
+    bool user{};
+    uint32_t fault_cause{};
+#endif
     const char* name{};
     State state{};
     uint8_t priority{}, effective_priority{};

@@ -137,7 +137,7 @@ References: `QEMU MPS2 machines <https://www.qemu.org/docs/master/system/arm/mps
 and the `Arm Cortex-M3 guide <https://documentation-service.arm.com/static/5ea823e69931941038df1af5>`_.
 
 .. literalinclude:: ../ports/arm-mps2/context.S
-   :language: asm
+   :language: text
    :caption: Software frame save, scheduler call and exception return
 
 .. literalinclude:: ../ports/arm-mps2/start.S

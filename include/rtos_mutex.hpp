@@ -1,7 +1,11 @@
 #pragma once
 #include "rtos_sync.hpp"
 namespace rtos {
-struct MutexInfo {const Thread* owner{};size_t waiters{};bool owner_dead{};};
+struct MutexInfo {const Thread* owner{};size_t waiters{};bool owner_dead{};
+#if RTOS_THREAD_POOL
+    uint32_t owner_generation{}; // Pair with owner when comparing successive snapshots.
+#endif
+};
 /** @brief Nonrecursive thread-owned mutex with bounded priority inheritance.
  * NoWait returns busy; finite waits reject dependency cycles. Owner exit faults
  * the mutex and wakes waiters with owner_dead rather than silently transferring

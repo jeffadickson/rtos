@@ -1,9 +1,10 @@
 #pragma once
 /** @file
- * @brief QEMU MPS2 AN385 Cortex-M3 simulation port, privileged single CPU.
+ * @brief QEMU MPS2 AN385 Cortex-M3 simulation port, single CPU with optional user tasks.
  * SVC remains callable inside BASEPRI critical sections; SysTick is masked.
  * No FPU, TLS or board qualification is supplied.
  */
+#include "rtos.hpp"
 #include <stddef.h>
 #include <stdint.h>
 #ifndef RTOS_ARM_TIMER_INITIAL
@@ -94,7 +95,7 @@ inline void enable_external_irq(unsigned line) {
 inline void configure_protection(uintptr_t stack_begin, size_t stack_bytes){
 #if RTOS_HW_PROTECT
     auto* mpu=reinterpret_cast<volatile uint32_t*>(0xe000ed90);
-    if(((mpu[0]>>8)&0xffu)==0)return; // CPU has no MPU regions.
+    if(((mpu[0]>>8)&0xffu)==0) halt();
     const uintptr_t guard_base=(stack_begin+31u)&~uintptr_t(31u);
     if(guard_base+32u>stack_begin+stack_bytes)return;
     mpu[1]=0; // Disable MPU while reprogramming Region 0.
@@ -108,6 +109,33 @@ inline void configure_protection(uintptr_t stack_begin, size_t stack_bytes){
     (void)stack_begin;(void)stack_bytes;
 #endif
 }
+#if RTOS_USER_MODE
+extern "C" char _user_start[];
+/// MPU priority increases with region number. The privileged background
+/// stays available for handlers. Region 2 overrides the stack bottom.
+inline bool user_window(const Thread& t) {
+    auto* mpu = reinterpret_cast<volatile uint32_t*>(0xe000ed90);
+    const unsigned regions = (mpu[0] >> 8) & 255u;
+    if (regions < 3) return false;
+    asm volatile("dsb" ::: "memory");
+    mpu[1] = 0;
+    for (unsigned i=0; i<regions; ++i) { mpu[2]=i; mpu[4]=0; }
+    auto map = [&](unsigned index, uintptr_t base, unsigned log2, unsigned access, bool xn) {
+        mpu[2] = index;
+        mpu[3] = base;
+        mpu[4] = (unsigned(xn)<<28) | (access<<24) | (1u<<17) | ((log2-1)<<1) | 1u;
+    };
+    if (t.user) {
+        map(0, reinterpret_cast<uintptr_t>(_user_start), 12, 6, false);
+        map(1, t.stack_begin, 31u-__builtin_clz(t.stack_bytes), 3, true);
+    }
+    map(2, t.stack_begin, 5, 5, true);
+    mpu[1] = 5;
+    const uint32_t control = t.user ? 1u : 0u;
+    asm volatile("dsb\nmsr control,%0\nisb" :: "r"(control) : "memory");
+    return true;
+}
+#endif
 /// Synchronous SVC works with BASEPRI=0x80. Calling with PRIMASK set is unsupported.
 inline void reschedule(){asm volatile("svc 0" ::: "memory");}
 inline bool is_yield(uint32_t cause){return cause==11;}

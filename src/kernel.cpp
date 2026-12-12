@@ -10,6 +10,12 @@
 #endif
 
 #include "rtos_trace.hpp"
+#include "rtos_user.hpp"
+#include "rtos_thread_pool.hpp"
+#if RTOS_USER_MODE
+extern "C" char _user_start[], _user_end[];
+extern "C" __attribute__((section(".user_first"), aligned(4096))) void user_return() { rtos::user::exit(); }
+#endif
 
 unsigned rtos::cpu_id() {
 #if RTOS_CPU_COUNT > 1
@@ -138,7 +144,7 @@ extern "C" [[noreturn]] void rtos_entry() {
 bool guard_ok(const rtos::Thread& t) {
 #if RTOS_STACK_GUARD
     auto* words = reinterpret_cast<const volatile uint32_t*>(t.stack_begin);
-    for (unsigned i = 0; i < 4; ++i) if (words[i] != guard_value) return false;
+    for (unsigned i = 0; i < (RTOS_HW_PROTECT ? 8u : 4u); ++i) if (words[i] != guard_value) return false;
     return true;
 #else
     (void)t;
@@ -169,7 +175,9 @@ void initialize(rtos::Thread& t, rtos::Entry e, void* arg, uint8_t priority,
                 void* stack, size_t bytes, const char* name) {
     // No allocation or runtime constructors. context.S owns the exact frame layout.
 #if RTOS_STACK_WATERMARK
-    rtos::detail::paint_stack(static_cast<uint32_t*>(stack), bytes / sizeof(uint32_t));
+    // Reused PMP slots keep the same permanently read-only guard.
+    const size_t skip = RTOS_HW_PROTECT && local().running ? 8u : 0u;
+    rtos::detail::paint_stack(static_cast<uint32_t*>(stack)+skip, bytes / sizeof(uint32_t)-skip);
 #endif
     auto* frame = rtos::port::initialize_context(stack, bytes, &rtos_entry);
     t.context = frame;
@@ -192,7 +200,9 @@ void initialize(rtos::Thread& t, rtos::Entry e, void* arg, uint8_t priority,
     t.slice_cycles = 0;
 #endif
 #if RTOS_STACK_GUARD
-    for (unsigned i = 0; i < 4; ++i) static_cast<uint32_t*>(stack)[i] = guard_value;
+    if (!RTOS_HW_PROTECT || !local().running)
+        for (unsigned i = 0; i < (RTOS_HW_PROTECT ? 8u : 4u); ++i)
+            static_cast<uint32_t*>(stack)[i] = guard_value;
 #endif
 }
 
@@ -243,7 +253,7 @@ bool create(Thread& t, Entry e, void* arg, uint8_t priority, void* stack, size_t
     const auto begin = reinterpret_cast<uintptr_t>(stack);
     const auto control = reinterpret_cast<uintptr_t>(&t);
     if (local().running || t.state != State::unused || !e || !stack || bytes < 512 ||
-        (begin & 15) || (bytes & 15) || bytes > UINTPTR_MAX - begin ||
+        (begin & (RTOS_HW_PROTECT ? 31u : 15u)) || (bytes & 15) || bytes > UINTPTR_MAX - begin ||
         detail::ranges_overlap(begin, bytes, control, sizeof(Thread)) ||
         registry().conflicts(begin, bytes) || registry().conflicts(control, sizeof(Thread)) ||
         !registry().add(t)) {
@@ -256,6 +266,102 @@ bool create(Thread& t, Entry e, void* arg, uint8_t priority, void* stack, size_t
 #endif
     return true;
 }
+
+#if RTOS_THREAD_POOL
+namespace detail {
+bool reserve_pool(const void* owner, size_t extent, Thread* threads, unsigned count,
+                  void* storage, size_t stride, size_t bytes) {
+    const auto base = reinterpret_cast<uintptr_t>(owner);
+    auto& r = registry();
+    if (local().running || !owner || !count || count > r.capacity-r.count ||
+        extent > UINTPTR_MAX-base || r.conflicts(base,extent) || bytes < 512 ||
+        (bytes & 15) || stride < bytes || (stride & (RTOS_HW_PROTECT ? 31u : 15u))) return false;
+#if RTOS_SMP
+    if (cpu_id()) return false;
+#endif
+    const auto start = reinterpret_cast<uintptr_t>(storage);
+    const auto control = reinterpret_cast<uintptr_t>(threads);
+    const auto end = base + extent;
+    if (start < base || start > end || (start & (RTOS_HW_PROTECT ? 31u : 15u)) ||
+        control < base || control > end || count > (end-control)/sizeof(Thread) ||
+        count > (end-start)/stride || ranges_overlap(start,count*stride,control,count*sizeof(Thread)))
+        return false;
+    for (unsigned i=0; i<count; ++i)
+        if (threads[i].state != State::unused || r.contains(threads[i])) return false;
+    // All checks precede the first publication. No application executes during boot.
+    for (unsigned i=0; i<count; ++i) {
+        auto& t = threads[i];
+        initialize(t, nullptr, nullptr, 0, reinterpret_cast<void*>(start+i*stride), bytes, nullptr);
+        t.state = State::finished;
+        t.pool = owner;
+        t.pool_extent = extent;
+        if (!r.add(t)) stop();
+    }
+    return true;
+}
+
+bool recycle(Thread& t, Entry e, void* argument, uint8_t priority, const char* name) {
+    if (!calling_thread() || !e || !t.pool || !registry().contains(t) || &t == local().current ||
+        t.generation == UINT32_MAX || t.wait.queue || t.owned_mutexes || t.held_mutexes ||
+        (t.state != State::finished && t.state != State::quarantined)) return false;
+#if RTOS_SMP
+    if (t.dispatched) return false;
+#endif
+    const auto owner = t.pool;
+    const auto extent = t.pool_extent;
+    const auto generation = t.generation + 1;
+    auto* stack = reinterpret_cast<uint32_t*>(t.stack_begin);
+    const size_t bytes = t.stack_bytes;
+    if (RTOS_HW_PROTECT && !guard_ok(t)) return false;
+    // Clear all old payload even when paint instrumentation is disabled.
+    for (size_t i=RTOS_HW_PROTECT ? 8 : 0; i<bytes/4; ++i) stack[i] = 0;
+    t = {};
+    t.pool = owner;
+    t.pool_extent = extent;
+    t.generation = generation;
+    initialize(t,e,argument,priority,stack,bytes,name);
+    return true;
+}
+}
+#endif
+
+#if RTOS_USER_MODE
+bool create_user(Thread& t, UserEntry e, uint32_t argument, uint8_t priority,
+                 void* stack, size_t bytes, const char* name) {
+    const uintptr_t pc = reinterpret_cast<uintptr_t>(e);
+    const auto page = reinterpret_cast<uintptr_t>(_user_start);
+    const auto end = reinterpret_cast<uintptr_t>(_user_end);
+    if (!e || (page & 4095) || pc < page || pc >= end || end-page > 4096 ||
+        bytes < 512 || bytes > 32768 || (bytes & (bytes-1)) ||
+        (reinterpret_cast<uintptr_t>(stack) & (bytes-1)) ||
+        detail::ranges_overlap(page,4096,reinterpret_cast<uintptr_t>(stack),bytes)) return false;
+#if defined(__arm__)
+    if (!(pc & 1)) return false;
+#else
+    if (pc & 3) return false;
+#endif
+    // The initial PC never enters the privileged rtos_entry trampoline.
+    if (!create(t, [](void*) { stop(); }, nullptr, priority, stack, bytes, name)) return false;
+#if !RTOS_STACK_WATERMARK
+    // The stack window must never expose residual privileged data.
+    for (auto* p = static_cast<uint32_t*>(stack)+8; p < t.context; ++p) *p = 0;
+#endif
+    t.user = true;
+    auto* f = t.context;
+#if defined(__riscv)
+    f[1] = reinterpret_cast<uintptr_t>(&user_return);
+    f[3] = f[4] = 0;
+    f[10] = argument;
+    f[32] = pc;
+    f[33] = 0x80u; // MPIE=1, MPP=U
+#else
+    f[10] = argument;
+    f[15] = reinterpret_cast<uintptr_t>(&user_return);
+    f[16] = pc & ~uintptr_t(1);
+#endif
+    return true;
+}
+#endif
 
 bool register_external_irq(IrqHandler handler, void* context) {
     return register_external_irq(0, handler, context);
@@ -283,6 +389,9 @@ uint64_t timer_cycles() { Lock lock; return time_now(); }
 #if RTOS_SYNC
 bool abort_wait(Thread& t) {
     Lock lock;
+#if RTOS_THREAD_POOL
+    if (t.pool) return false;
+#endif
     if (!local().running || local().handling_interrupt || !registry().contains(t) ||
         (t.state != State::sleeping && t.state != State::blocked)) return false;
     if (t.wait.queue) t.wait.queue->complete(t, Result::cancelled);
@@ -300,6 +409,9 @@ bool abort_wait(Thread& t) {
 bool set_execution_budget(Thread& t, uint64_t max_slice_cycles) {
 #if RTOS_BUDGET_WATCHDOG
     Lock lock;
+#if RTOS_THREAD_POOL
+    if (t.pool) return false;
+#endif
     if (!registry().contains(t) || t.state == State::finished || t.state == State::quarantined) {
         return false;
     }
@@ -348,6 +460,9 @@ bool register_budget_fault_hook(BudgetFaultHook hook) {
     local().clock_hz = hz;
     local().running = true;
     port::install_vector();
+#if RTOS_HW_PROTECT && defined(__riscv)
+    if (!port::lock_guards(registry(), local().idle_thread)) stop();
+#endif
     const auto now = time_now();
 #if RTOS_METRICS || RTOS_BUDGET_WATCHDOG
     local().boot_time = local().last_account = now;
@@ -444,19 +559,31 @@ bool sleep_until(Tick& next_wake, Tick step_ticks) {
 
 #if RTOS_SYNC
 namespace {
-Result notify_locked(Thread& target, uint32_t value, NotifyAction action, bool& should_reschedule) {
-    if (!registry().contains(target) || target.state == State::finished || target.state == State::quarantined) {
+struct Notification { uint32_t& value; bool& pending; };
+Notification slot(Thread& t, [[maybe_unused]] unsigned index) {
+#if RTOS_NOTIFY_SLOTS > 1
+    if (index) return {t.extra_values[index-1], t.extra_pending[index-1]};
+#endif
+    return {t.notify_value,t.notify_pending};
+}
+Result notify_locked(Thread& target, unsigned index, uint32_t value, NotifyAction action, bool& should_reschedule) {
+    if (index >= RTOS_NOTIFY_SLOTS || !registry().contains(target) || target.state == State::finished || target.state == State::quarantined) {
         return Result::invalid;
     }
+    auto selected = slot(target,index);
     if (action == NotifyAction::set_bits) {
-        target.notify_value |= value;
+        selected.value |= value;
     } else if (action == NotifyAction::overwrite) {
-        target.notify_value = value;
-    } else {
-        target.notify_value += value;
-    }
-    target.notify_pending = true;
-    if (target.state == State::blocked && target.waiting_notify) {
+        selected.value = value;
+    } else if (action == NotifyAction::increment) {
+        selected.value += value;
+    } else return Result::invalid;
+    selected.pending = true;
+    if (target.state == State::blocked && target.waiting_notify
+#if RTOS_NOTIFY_SLOTS > 1
+        && target.waiting_slot == index
+#endif
+    ) {
         target.waiting_notify = false;
         target.wait.result = Result::ok;
         target.state = State::ready;
@@ -469,39 +596,64 @@ Result notify_locked(Thread& target, uint32_t value, NotifyAction action, bool& 
 }
 } // namespace
 
+#if RTOS_THREAD_POOL
+Result detail::pool_notify(Thread& t, unsigned index, uint32_t value, NotifyAction action, bool& wake) {
+    return notify_locked(t,index,value,action,wake);
+}
+#endif
 Result notify(Thread& target, uint32_t value, NotifyAction action) {
+    return notify_at(target,0,value,action);
+}
+Result notify_at(Thread& target, unsigned index, uint32_t value, NotifyAction action) {
     bool wake = false;
     Result r = Result::context;
     {
         Lock lock;
         if (!local().running || local().handling_interrupt || local().current == &local().idle_thread) return Result::context;
-        r = notify_locked(target, value, action, wake);
+#if RTOS_THREAD_POOL
+        if (target.pool) return Result::invalid;
+#endif
+        r = notify_locked(target, index, value, action, wake);
     }
     if (wake) port::reschedule();
     return r;
 }
 
 Result notify_from_isr(Thread& target, uint32_t value, NotifyAction action) {
+    return notify_at_from_isr(target,0,value,action);
+}
+Result notify_at_from_isr(Thread& target, unsigned index, uint32_t value, NotifyAction action) {
     Lock lock;
     if (!local().running || !local().handling_interrupt) return Result::context;
     bool wake = false;
-    const Result r = notify_locked(target, value, action, wake);
+#if RTOS_THREAD_POOL
+    if (target.pool) return Result::invalid;
+#endif
+    const Result r = notify_locked(target, index, value, action, wake);
     if (wake) local().reschedule_pending = true;
     return r;
 }
 
 Result wait_notification(uint32_t& received, Tick timeout, uint32_t clear_mask) {
+    return wait_notification_at(0,received,timeout,clear_mask);
+}
+Result wait_notification_at(unsigned index, uint32_t& received, Tick timeout, uint32_t clear_mask) {
     Lock lock;
     if (!local().running || local().handling_interrupt || !local().current || local().current == &local().idle_thread) return Result::context;
     if (timeout > 0x7fffffffu) return Result::invalid;
-    if (local().current->notify_pending) {
-        received = local().current->notify_value;
-        local().current->notify_value &= ~clear_mask;
-        local().current->notify_pending = false;
+    if (index >= RTOS_NOTIFY_SLOTS) return Result::invalid;
+    auto selected = slot(*local().current,index);
+    if (selected.pending) {
+        received = selected.value;
+        selected.value &= ~clear_mask;
+        selected.pending = false;
         return Result::ok;
     }
     if (timeout == 0) return Result::empty;
     local().current->wake = registry().now + timeout;
+#if RTOS_NOTIFY_SLOTS > 1
+    local().current->waiting_slot = static_cast<uint8_t>(index);
+#endif
     local().current->waiting_notify = true;
     local().current->wait.result = Result::busy;
     local().current->state = State::blocked;
@@ -515,9 +667,9 @@ Result wait_notification(uint32_t& received, Tick timeout, uint32_t clear_mask) 
     port::reschedule();
     const Result result = local().current->wait.result;
     if (result == Result::ok) {
-        received = local().current->notify_value;
-        local().current->notify_value &= ~clear_mask;
-        local().current->notify_pending = false;
+        received = selected.value;
+        selected.value &= ~clear_mask;
+        selected.pending = false;
     }
     return result;
 }
@@ -544,6 +696,9 @@ Tick ticks() {
 
 bool set_priority(Thread& t, uint8_t priority) {
     Lock lock;
+#if RTOS_THREAD_POOL
+    if (t.pool) return false;
+#endif
     if (!registry().contains(t) || t.state == State::finished || t.state == State::quarantined) {
         return false;
     }
@@ -578,6 +733,13 @@ SystemInfo snapshot(ThreadInfo* output, size_t capacity) {
         auto& t = i < registry().count ? *registry().threads[i] : local().idle_thread;
         auto& row = output[i];
         row.id = &t;
+#if RTOS_THREAD_POOL
+        row.generation = t.generation;
+#endif
+#if RTOS_USER_MODE
+        row.user = t.user;
+        row.fault_cause = t.fault_cause;
+#endif
         row.name = t.name;
         row.state = t.state;
         row.priority = t.priority;
@@ -624,7 +786,7 @@ bool stack_usage(const Thread& thread, StackUsage& output, size_t budget_bytes) 
     result.guard_ok = guard_ok(thread);
 #if RTOS_STACK_WATERMARK
     result.watermark_enabled = true;
-    constexpr size_t guard_words = RTOS_STACK_GUARD ? 4 : 0;
+    constexpr size_t guard_words = RTOS_STACK_GUARD ? (RTOS_HW_PROTECT ? 8 : 4) : 0;
     const auto* words = reinterpret_cast<const volatile uint32_t*>(thread.stack_begin);
     const auto scan = detail::scan_stack(words + guard_words, thread.stack_bytes / 4 - guard_words, budget_bytes / 4);
     result.inspected_bytes = scan.read_words * 4;
@@ -642,6 +804,41 @@ bool stack_usage(const Thread& thread, StackUsage& output, size_t budget_bytes) 
 #if defined(RTOS_ARM_STRESS_WITNESS) && RTOS_ARM_STRESS_WITNESS
 /// Validation hook runs only after assembly has saved the full integer context.
 extern "C" void rtos_arm_stress_tick(const uint32_t* frame, uint64_t elapsed);
+#endif
+
+#if RTOS_USER_MODE
+#if defined(__arm__)
+/// Check space for software and hardware frames without overflowing the address.
+extern "C" bool rtos_valid_psp(uintptr_t psp) {
+    auto* t = local().current;
+    if (!t || psp < t->stack_begin || (psp & 7u)) return false;
+    const auto offset = psp-t->stack_begin;
+    return offset >= 32+40 && offset <= t->stack_bytes-32;
+}
+#endif
+
+namespace {
+// No user pointer arguments or kernel calls on the untrusted stack. The two
+// integer ABIs happen to place a0/a1 and r0/r1 at the same frame indices.
+bool user_call(rtos::Thread& t, uint32_t* frame) {
+    auto& result = frame[10];
+    const uint32_t argument = frame[11];
+    switch (result) {
+    case 0: result = 0; return true;
+    case 1: result = registry().now; return false;
+    case 2:
+        if (argument > 0x7fffffffu) { result = UINT32_MAX; return false; }
+        if (argument) {
+            t.wake = registry().now + argument;
+            t.state = rtos::State::sleeping;
+        }
+        result = 0;
+        return true;
+    case 3: t.state = rtos::State::finished; return true;
+    default: result = UINT32_MAX; return false;
+    }
+}
+}
 #endif
 
 extern "C" uint32_t* rtos_trap(uint32_t* frame, uint32_t cause) {
@@ -662,6 +859,12 @@ extern "C" uint32_t* rtos_trap(uint32_t* frame, uint32_t cause) {
     local().reschedule_pending = false;
 #endif
     if (local().current) {
+#if RTOS_HW_PROTECT && defined(__riscv)
+        if (!frame) stop();
+        // The transient assembly frame is on the trusted exception stack.
+        for (unsigned i=1; i<34; ++i) local().current->saved[i] = frame[i];
+        frame = local().current->saved;
+#endif
         if (frame) local().current->context = frame;
         if (!guard_ok(*local().current)) stop();
     }
@@ -669,10 +872,37 @@ extern "C" uint32_t* rtos_trap(uint32_t* frame, uint32_t cause) {
     local().yield_requested = false;
     bool rotate = explicit_yield;
 
+#if RTOS_USER_MODE
+    auto* interrupted = local().current;
+    const bool user = interrupted && interrupted->user;
+#if defined(__riscv)
+    const bool user_fault = user && !(cause & 0x80000000u) && cause != 8;
+    if (user && (frame[33] & 0x1800u)) stop();
+    if (!user && cause == 8) stop();
+#else
+    if (!user && cause == 4) stop();
+    const bool user_fault = user && cause == 4;
+#endif
+    if (user_fault) {
+        interrupted->fault_cause = cause;
+        interrupted->state = rtos::State::quarantined;
+#if defined(__arm__)
+        *reinterpret_cast<volatile uint8_t*>(0xe000ed28) = 0xff; // W1C MemManage status
+#endif
+        // Reuse the synchronous dispatch path without advancing a faulting PC.
+        frame = nullptr;
+        cause = 11;
+    }
+#endif
     const bool interrupt = !rtos::port::is_yield(cause);
     if (interrupt) emit(rtos::trace::ev_irq_enter, cause);
     if (!interrupt) {
-        if (local().current && frame) rtos::port::resume_after_yield(frame);
+        if (local().current && frame) {
+            rtos::port::resume_after_yield(frame);
+#if RTOS_USER_MODE
+            if (user) rotate = user_call(*interrupted, frame);
+#endif
+        }
 #if RTOS_TICKLESS
         if (local().tickless_armed) {
             const auto now = time_now();
@@ -820,7 +1050,11 @@ extern "C" uint32_t* rtos_trap(uint32_t* frame, uint32_t cause) {
 #if RTOS_TRACE
     emit(rtos::trace::ev_dispatch, static_cast<uint32_t>(registry().index_of(*next)));
 #endif
+#if RTOS_USER_MODE
+    if (!rtos::port::user_window(*next)) stop();
+#else
     rtos::port::configure_protection(local().current->stack_begin, local().current->stack_bytes);
+#endif
 #if RTOS_SYNC
     local().reschedule_pending = false;
     local().handling_interrupt = false;

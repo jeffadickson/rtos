@@ -1,0 +1,53 @@
+[DOCUMENT]
+TITLE: NexRT protection and static lifecycle extensions
+UID: NXR-PROTECTION
+
+[REQUIREMENT]
+UID: NXR-PMP-001
+STATUS: Draft
+TITLE: Fixed privileged stack guards
+STATEMENT: >>>
+On supported single-hart RV32 targets the kernel shall lock a read-only
+32-byte guard at the bottom of every registered stack and idle before first
+dispatch. Insufficient capacity or incompatible CSR readback shall stop boot.
+Implementation in ports/riscue/pmp.hpp and src/kernel.cpp. Verification in
+examples/protection.cpp, protection_rv. See docs/protection.rst for limits.
+<<<
+
+[REQUIREMENT]
+UID: NXR-USER-001
+STATUS: Draft
+TITLE: Restricted unprivileged execution
+STATEMENT: >>>
+User entries shall execute in a shared RX page with their own writable
+non-executable stack. Kernel data and other stack payloads shall be inaccessible.
+The kernel shall accept only defined scalar calls and quarantine user memory
+violations on supported ports. Implementation in include/rtos_user.hpp,
+src/kernel.cpp, ports/riscue and ports/arm-mps2. Verification in protection_arm
+and protection_rv via examples/protection.cpp. Evidence in docs/protection.rst.
+<<<
+
+[REQUIREMENT]
+UID: NXR-LIFE-001
+STATUS: Draft
+TITLE: Generation-checked job lifecycle
+STATEMENT: >>>
+A boot-reserved pool shall reuse only terminal, inactive slots, clear prior
+job state, and reject stale handles, cross-pool use and generation wrap.
+Implementation in include/rtos_thread_pool.hpp, src/scheduler.hpp and
+src/kernel.cpp. Verification in tests/lifecycle.cpp, examples/protection.cpp
+and examples/multicore.cpp. Evidence and exclusions in docs/protection.rst.
+<<<
+
+[REQUIREMENT]
+UID: NXR-SERVICE-002
+STATUS: Draft
+TITLE: Optional service boundaries
+STATEMENT: >>>
+The kernel shall wake notification waiters only on their selected slot.
+Blocking stream reads shall respect the configured trigger. Startup shall
+reject malformed tables before invoking any callback and stop on failure.
+Implementation in src/kernel.cpp, include/rtos_stream.hpp and include/rtos_init.hpp.
+Verification in examples/protection.cpp, tests/rtos_gaps.cpp and tests/lifecycle.cpp.
+Evidence in docs/protection.rst.
+<<<

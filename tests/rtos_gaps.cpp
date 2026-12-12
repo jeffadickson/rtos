@@ -96,6 +96,19 @@ void test_stream_buffer() {
     assert(got == 4 && std::memcmp(rx, "ISR!", 4) == 0);
     model::on_park = nullptr;
 
+    // Crossing a four-byte threshold completes exactly one pending read.
+    static StreamBuffer<8,4> triggered;
+    assert(triggered.send("A",1,written) == Result::ok);
+    model::on_park = [] {
+        model::isr = true;
+        size_t n{};
+        assert(triggered.try_send_from_isr("BC",2,n) == Result::ok && consumer.state == State::blocked);
+        assert(triggered.try_send_from_isr("D",1,n) == Result::ok && consumer.state == State::ready);
+        model::isr = false;
+    };
+    assert(triggered.receive(rx,8,got,10) == Result::ok && got == 4 && !std::memcmp(rx,"ABCD",4));
+    model::on_park = nullptr;
+
     // Context check: ISR cannot call thread send()
     model::isr = true;
     assert(stream.send("Z", 1, written) == Result::context);

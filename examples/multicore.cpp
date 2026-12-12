@@ -3,6 +3,7 @@
 #include "rtos_amp.hpp"
 #include "rtos_sync.hpp"
 #include "rtos_trace.hpp"
+#include "rtos_thread_pool.hpp"
 
 namespace {
 constinit rtos::Thread threads[3];
@@ -27,6 +28,23 @@ constinit rtos::Stack<4096> stacks[3];
     for (;;) {}
 }
 
+#if RTOS_THREAD_POOL
+constinit rtos::ThreadPool<1,2048> jobs;
+unsigned completed;
+void complete(void*) { __atomic_add_fetch(&completed,1u,__ATOMIC_RELEASE); }
+void exercise_pool() {
+    decltype(jobs)::Handle h{};
+    for (unsigned i=0; i<16; ++i) {
+        if (jobs.spawn(h,complete,nullptr,6) != rtos::Result::ok) finish(false);
+        // The other CPU can still be returning through the exit trampoline.
+        rtos::Result result;
+        while ((result = jobs.reclaim(h)) == rtos::Result::busy) rtos::sleep_for(1);
+        if (result != rtos::Result::ok || __atomic_load_n(&completed,__ATOMIC_ACQUIRE) != i+1 ||
+            jobs.notify(h,1) != rtos::Result::invalid) finish(false);
+    }
+}
+#endif
+
 #if RTOS_SMP
 constinit rtos::Semaphore baton(1,1);
 unsigned passes;
@@ -48,6 +66,9 @@ void listen(void*) {
         rtos::cpu_id() != 1) finish(false);
 }
 void send(void*) {
+#if RTOS_THREAD_POOL
+    exercise_pool();
+#endif
     rtos::ThreadInfo first{};
     do {
         rtos::snapshot(&first, 1);
@@ -84,6 +105,9 @@ struct SharedPage {
 };
 [[gnu::section(".mailbox")]] constinit SharedPage page;
 void worker(void*) {
+#if RTOS_THREAD_POOL
+    exercise_pool();
+#endif
     const auto cpu = rtos::cpu_id();
     for (unsigned i = 1; i <= 32; ++i) {
         unsigned message;
@@ -118,6 +142,9 @@ extern "C" [[noreturn]] void multicore_main(unsigned cpu) {
 #else
     if (cpu != SECONDARY) finish(false);
     if (!rtos::create(threads[cpu], worker, nullptr, 2, stacks[cpu])) finish(false);
+#endif
+#if RTOS_THREAD_POOL
+    if (!jobs.reserve()) finish(false);
 #endif
     rtos::start(hz);
 }

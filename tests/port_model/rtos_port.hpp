@@ -25,7 +25,9 @@ inline void install_vector() {}
 inline void enable_timer() {}
 inline void enable_external_irq(unsigned line) { enabled |= 1u << line; }
 inline void configure_protection(uintptr_t, size_t) {}
-inline void reschedule() { throw Switch{}; }
+// Lifecycle tests dispatch explicitly after bootstrap so RAII unlocks can return.
+inline bool defer_switch{};
+inline void reschedule() { if (!defer_switch) throw Switch{}; }
 inline bool is_yield(uint32_t cause) { return cause == 11; }
 inline bool is_tick(uint32_t cause) { return cause == 15; }
 inline bool is_external_irq(uint32_t cause) { return cause >= 16; }

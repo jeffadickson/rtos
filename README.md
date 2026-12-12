@@ -9,6 +9,11 @@ For two-core simulation, configure a fresh Ninja build with
 `-DRTOS_TARGET_ID=qemu-virt-dual`. See [dual-core setup and verification](docs/multicore.rst)
 for the toolchain, application entry point and current limits.
 
+For single-CPU Cortex-M3 MPU and RV32 PMP examples use
+`-DRTOS_TARGET_ID=qemu-protection`. The [protection and lifecycle guide](docs/protection.rst)
+covers user tasks, generation-checked ThreadPool restart, indexed notifications,
+stream triggers and ordered initialization.
+
 ## Start small
 
 To resume on another computer, follow [the Git setup instructions](GIT-START-HERE.txt)
