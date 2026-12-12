@@ -526,6 +526,104 @@ record available CPU capacity. Keep the assisted gate opt-in pending
 a longer homogeneous comparison with normal and oversubscribed loads.
 This experiment covers simulated two-CPU systems only.
 
+Extended SMP comparison and timer latency, 2026-12-12
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+For NXR-SIM-SMP-003 and NXR-SERVICE-009 the test unit here is one
+complete two-vCPU SMP guest. Every batch started four guests, one
+each for ARM and RV32 with user mode on and off. Use the I/O replay
+builds in :doc:`multicore` at ea3d77e (firmware unchanged from
+7fb948d). Use QEMU 8.2.2 with default acceleration, a ten-second
+external timeout, no network device and the original 7000-tick
+deadline. Run the same gate in all four guests. Do not mix gate
+settings within a batch. Wait for all four exits before starting the
+next batch. Other work ran on this 12-logical-CPU WSL host.
+
+The four cases are default unpinned (A), assisted unpinned (B),
+assisted restricted to CPUs 4 through 7 (C) and default restricted
+to the same CPUs (D). Each restricted batch uses eight vCPUs on
+four logical CPUs via ``timeout 10 taskset -c 4-7``. Unpinned runs
+use ``timeout 10`` directly. Repeat the four round orders ABCD, BDAC,
+DCBA and CADB four times. Each case contributes 64 boots. Results
+within a batch are correlated.
+
+**Unmodified images, 22:28:27 to 22:34:53 UTC.** All eight input
+hashes verified. Successful boots required NexRT PASS and zero exit.
+Wall time in seconds includes process startup and shutdown. Median and
+95th percentile are nearest ranks among passes only. Dashes denote an
+insufficient sample for a distribution.
+
+=====================  ======  =========  =========  ======  ======  ======
+Gate and affinity      Passes  Deadlines  Timeouts   Median  P95     Max
+=====================  ======  =========  =========  ======  ======  ======
+A default unpinned     61/64   3          1          1.88    6.14    7.32
+B assisted unpinned    64/64   0          0          2.46    4.21    4.93
+C assisted restricted  64/64   0          0          2.29    3.34    3.53
+D default restricted   1/64    63         27         --      --      7.07
+=====================  ======  =========  =========  ======  ======  ======
+
+Timeouts are a subset of deadline misses. All 66 failures printed a
+guest tick at or above 7000, even when output was later interrupted.
+The three unpinned misses used protected images (two RV32, one ARM).
+A guest can finish its work inside the tick limit even when host wall
+time exceeds seven seconds. Serial output went directly to the external
+artifact drive. The extra logging cost can affect shutdown timing.
+
+**Timer measurement.** A disposable diagnostic copy used Clang
+19.1.1, the same profiles and SMP-only builds. With interrupts
+masked it sampled the guest timer immediately before and after each
+outer gate acquisition once a local period was configured. For timer
+traps it also sampled at the start of the C++ handler before acquiring
+the gate and at the existing timer accounting read. The first interval
+from the programmed deadline includes any host delay, IRQ masking and
+assembly entry. The second interval includes gate acquisition, probe
+accounting and handler work before the read. Their sum is lateness at
+accounting. The first interval can itself include a preceding critical
+section. Neither interval isolates the physical cost of interrupt entry.
+
+Use the local 1 ms period (10000 RV32 or 62500 ARM counter units)
+to normalize each CPU record. For each interval record count, sum,
+maximum and counts at or above 1, 10 and 50 periods. Check monotone
+threshold counts, matching trap counts, exact addition of interval
+sums, maximum bounds and nondecreasing clocks. In an initial diagnostic
+run 18 of 128 CPU rows failed consistency checks because UART printing
+could interleave with updates. Discard the entire initial timing sample.
+The revised probe acquires the gate once after the terminal outcome,
+copies both rows and unlocks before printing. The extra acquisition
+is included in gate metrics. Serial output and timer
+reads change scheduling. Probe firmware is excluded from the main
+comparison. Eight serial calibration boots (one per profile,
+architecture and gate, single-thread TCG, icount shift 3 on CPU 10)
+passed with 16 consistent CPU records. The loaded probe repeated
+the four round orders once, with serial logs buffered on Linux storage.
+
+All 128 loaded CPU rows passed consistency checks on the synchronized
+rerun. A, B and C each passed 16/16. D missed 16/16. For each case
+the gate column shows the longest measured acquisition. The next
+three columns show maximum timer delays in milliseconds. Maxima may
+come from different events. The final column counts timer traps with
+at least 10 ms total delay, over all sampled timer traps. A delayed
+trap can cover several missed periods.
+
+======  =======  ========  ========  ========  =============
+Case    Gate     Before    Inside    Total     At least 10ms
+======  =======  ========  ========  ========  =============
+A       115.844  115.501   110.104   116.178   1875/17737
+B       53.136   52.870    53.253    53.371    1130/25583
+C       46.490   61.849    37.025    63.037    1415/24622
+D       117.119  117.120   85.246    134.157   8454/12072
+======  =======  ========  ========  ========  =============
+
+In C, 150 traps spent at least 10 ms between C++ entry and timer
+accounting and 1099 were already at least 10 ms late on entry. The
+largest total delay and the largest pre-entry delay both occurred
+in round three on protected ARM. The counter snapshots cannot pair
+individual events. Trace IRQ masking and host vCPU scheduling around
+long pre-entry delays before assigning cause. The assisted gate
+improved completion under overcommit but had a higher unpinned
+median. Keep it opt-in. No upper bound, hardware qualification or
+repeat of the original 69-minute campaign is implied.
+
 Protocol reuse trial
 ~~~~~~~~~~~~~~~~~~~~
 
