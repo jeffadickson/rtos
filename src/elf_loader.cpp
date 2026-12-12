@@ -26,6 +26,9 @@ constexpr uint32_t r_riscv_32 = 1u;
 constexpr uint32_t r_riscv_jal = 17u;
 constexpr uint32_t r_riscv_call = 18u;
 constexpr uint32_t r_riscv_call_plt = 19u;
+constexpr uint32_t r_riscv_pcrel_hi20 = 23u;
+constexpr uint32_t r_riscv_pcrel_lo12_i = 24u;
+constexpr uint32_t r_riscv_pcrel_lo12_s = 25u;
 constexpr uint32_t r_riscv_hi20 = 26u;
 constexpr uint32_t r_riscv_lo12_i = 27u;
 constexpr uint32_t r_riscv_lo12_s = 28u;
@@ -122,7 +125,7 @@ Sym read_sym(const uint8_t* p) {
 
 const char* safe_str(const uint8_t* elf, size_t elf_size, const Shdr& strtab, uint32_t off) {
     if (strtab.type != sht_strtab || off >= strtab.size) return nullptr;
-    if (static_cast<size_t>(strtab.offset) + strtab.size > elf_size) return nullptr;
+    if (static_cast<uint64_t>(strtab.offset) + strtab.size > elf_size) return nullptr;
     const uint8_t* base = elf + strtab.offset;
     for (uint32_t i = off; i < strtab.size; ++i) {
         if (base[i] == '\0') return reinterpret_cast<const char*>(base + off);
@@ -131,7 +134,7 @@ const char* safe_str(const uint8_t* elf, size_t elf_size, const Shdr& strtab, ui
 }
 
 LoadStatus resolve_symbol(const Sym& sym, const char* sym_name,
-                          const uintptr_t* sec_addrs, const bool* sec_loaded, uint16_t shnum,
+                          const Shdr* sections, const uintptr_t* sec_addrs, const bool* sec_loaded, uint16_t shnum,
                           const LoadConfig& config, uintptr_t& out_addr) {
     if (sym.shndx == shn_abs) {
         out_addr = sym.value;
@@ -153,6 +156,7 @@ LoadStatus resolve_symbol(const Sym& sym, const char* sym_name,
     if (sym.shndx >= shnum || !sec_loaded[sym.shndx]) {
         return LoadStatus::unresolved_symbol;
     }
+    if (sym.value > sections[sym.shndx].size) return LoadStatus::unresolved_symbol;
     out_addr = sec_addrs[sym.shndx] + sym.value;
     return LoadStatus::ok;
 }
@@ -161,7 +165,7 @@ LoadStatus apply_riscv_reloc(uint8_t* target_base, size_t target_size,
                              uint32_t offset, uint32_t type,
                              uintptr_t sym_addr, int32_t addend) {
     if (type == r_riscv_relax) return LoadStatus::ok;
-    if (offset + 4u > target_size) return LoadStatus::reloc_out_of_range;
+    if (offset > target_size || target_size - offset < 4u) return LoadStatus::reloc_out_of_range;
 
     uint8_t* loc = target_base + offset;
     const uintptr_t P = reinterpret_cast<uintptr_t>(loc);
@@ -214,7 +218,7 @@ LoadStatus apply_riscv_reloc(uint8_t* target_base, size_t target_size,
         }
         case r_riscv_call:
         case r_riscv_call_plt: {
-            if ((offset & 3u) != 0u || offset + 8u > target_size) return LoadStatus::reloc_out_of_range;
+            if ((offset & 3u) != 0u || target_size - offset < 8u) return LoadStatus::reloc_out_of_range;
             const int64_t delta = (S + A) - static_cast<int64_t>(P);
             if (delta < -(1LL << 31) || delta >= (1LL << 31)) return LoadStatus::reloc_out_of_range;
             const int32_t hi = static_cast<int32_t>((delta + 0x800LL) & ~0xfffLL);
@@ -233,7 +237,7 @@ LoadStatus apply_riscv_reloc(uint8_t* target_base, size_t target_size,
 LoadStatus apply_arm_reloc(uint8_t* target_base, size_t target_size,
                            uint32_t offset, uint32_t type,
                            uintptr_t sym_addr, int32_t addend, bool is_rela) {
-    if (offset + 4u > target_size) return LoadStatus::reloc_out_of_range;
+    if (offset > target_size || target_size - offset < 4u) return LoadStatus::reloc_out_of_range;
 
     uint8_t* loc = target_base + offset;
     const uintptr_t P = reinterpret_cast<uintptr_t>(loc);
@@ -358,7 +362,7 @@ LoadStatus Loader::load(const uint8_t* elf_bytes, size_t elf_size,
     if (e_shnum == 0 || e_shnum > max_sections || e_shentsize < 40u) {
         return LoadStatus::bad_section_table;
     }
-    if (static_cast<size_t>(e_shoff) + static_cast<size_t>(e_shnum) * e_shentsize > elf_size) {
+    if (static_cast<uint64_t>(e_shoff) + static_cast<size_t>(e_shnum) * e_shentsize > elf_size) {
         return LoadStatus::bad_section_table;
     }
 
@@ -395,7 +399,7 @@ LoadStatus Loader::load(const uint8_t* elf_bytes, size_t elf_size,
         if (s.type == sht_nobits) {
             for (uint32_t b = 0; b < s.size; ++b) dst[b] = 0u;
         } else {
-            if (static_cast<size_t>(s.offset) + s.size > elf_size) {
+            if (static_cast<uint64_t>(s.offset) + s.size > elf_size) {
                 out_module.state = SlotState::faulted;
                 return LoadStatus::bad_section_table;
             }
@@ -428,8 +432,8 @@ LoadStatus Loader::load(const uint8_t* elf_bytes, size_t elf_size,
         const size_t sym_stride = symtab.entsize >= 16u ? symtab.entsize : 16u;
         const size_t sym_count = symtab.size / sym_stride;
 
-        if (static_cast<size_t>(rs.offset) + rs.size > elf_size ||
-            static_cast<size_t>(symtab.offset) + symtab.size > elf_size) {
+        if (static_cast<uint64_t>(rs.offset) + rs.size > elf_size ||
+            static_cast<uint64_t>(symtab.offset) + symtab.size > elf_size) {
             out_module.state = SlotState::faulted;
             return LoadStatus::bad_section_table;
         }
@@ -459,15 +463,50 @@ LoadStatus Loader::load(const uint8_t* elf_bytes, size_t elf_size,
             const Sym sym = read_sym(elf_bytes + symtab.offset + sym_idx * sym_stride);
             const char* sym_name = safe_str(elf_bytes, elf_size, strtab, sym.name);
             uintptr_t sym_addr = 0;
-            const LoadStatus rstat = resolve_symbol(sym, sym_name, sec_addrs, sec_loaded, e_shnum,
+            const LoadStatus rstat = resolve_symbol(sym, sym_name, shdrs, sec_addrs, sec_loaded, e_shnum,
                                                     config, sym_addr);
             if (rstat != LoadStatus::ok) {
                 out_module.state = SlotState::faulted;
                 return rstat;
             }
 
+            // psABI: LO12 references the AUIPC label, not the destination.
+            // Locate a unique HI20 in this RELA section, independent of order.
+            uint32_t patch_type = r_type;
+            int32_t patch_addend = r_addend;
+            if (e_machine == em_riscv && r_type >= r_riscv_pcrel_hi20 &&
+                r_type <= r_riscv_pcrel_lo12_s) {
+                out_module.state = SlotState::faulted;
+                if (!is_rela) return LoadStatus::unsupported_reloc;
+                uintptr_t anchor = sec_addrs[rs.info] + r_offset;
+                if (r_type == r_riscv_pcrel_hi20) {
+                    patch_type = r_riscv_hi20;
+                } else {
+                    if (sym.shndx != rs.info || r_addend != 0) return LoadStatus::unsupported_reloc;
+                    anchor = sym_addr;
+                    bool matched = false;
+                    for (size_t j = 0; j < rel_count; ++j) {
+                        const auto* hi = elf_bytes + rs.offset + j * rel_stride;
+                        const auto info = rd32(hi + 4);
+                        if (rd32(hi) != sym.value || (info & 255u) != r_riscv_pcrel_hi20) continue;
+                        if (matched || (info >> 8) >= sym_count) return LoadStatus::unsupported_reloc;
+                        const auto dest = read_sym(elf_bytes + symtab.offset + (info >> 8) * sym_stride);
+                        const auto* name = safe_str(elf_bytes, elf_size, strtab, dest.name);
+                        const auto status = resolve_symbol(dest, name, shdrs, sec_addrs, sec_loaded,
+                                                           e_shnum, config, sym_addr);
+                        if (status != LoadStatus::ok) return status;
+                        patch_addend = static_cast<int32_t>(rd32(hi + 8));
+                        matched = true;
+                    }
+                    if (!matched) return LoadStatus::unsupported_reloc;
+                    patch_type = r_type == r_riscv_pcrel_lo12_i ? r_riscv_lo12_i : r_riscv_lo12_s;
+                }
+                // RV32 relocation arithmetic is modulo 2^32, including negative deltas.
+                sym_addr = static_cast<uint32_t>(sym_addr - anchor);
+                out_module.state = SlotState::loading;
+            }
             const LoadStatus astat = (e_machine == em_riscv)
-                ? apply_riscv_reloc(target_ptr, target_size, r_offset, r_type, sym_addr, r_addend)
+                ? apply_riscv_reloc(target_ptr, target_size, r_offset, patch_type, sym_addr, patch_addend)
                 : apply_arm_reloc(target_ptr, target_size, r_offset, r_type, sym_addr, r_addend, is_rela);
             if (astat != LoadStatus::ok) {
                 out_module.state = SlotState::faulted;
@@ -483,7 +522,7 @@ LoadStatus Loader::load(const uint8_t* elf_bytes, size_t elf_size,
         if (symtab_idx >= 0) {
             const auto& symtab = shdrs[symtab_idx];
             if (symtab.link < e_shnum &&
-                static_cast<size_t>(symtab.offset) + symtab.size <= elf_size) {
+                static_cast<uint64_t>(symtab.offset) + symtab.size <= elf_size) {
                 const auto& strtab = shdrs[symtab.link];
                 const size_t stride = symtab.entsize >= 16u ? symtab.entsize : 16u;
                 const size_t count = symtab.size / stride;
@@ -491,7 +530,8 @@ LoadStatus Loader::load(const uint8_t* elf_bytes, size_t elf_size,
                     const Sym sym = read_sym(elf_bytes + symtab.offset + i * stride);
                     const char* name = safe_str(elf_bytes, elf_size, strtab, sym.name);
                     if (name && cstr_eq(name, config.entry_symbol) &&
-                        sym.shndx < e_shnum && sec_loaded[sym.shndx]) {
+                        sym.shndx < e_shnum && sec_loaded[sym.shndx] &&
+                        sym.value < shdrs[sym.shndx].size) {
                         out_module.entry_address = sec_addrs[sym.shndx] + sym.value;
                         found = true;
                         break;

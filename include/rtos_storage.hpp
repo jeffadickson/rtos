@@ -352,6 +352,10 @@ class JournalFs {
     };
 
     FlashBackend backend_{};
+    // Per-instance workspace keeps mount stack usage independent of device size.
+    bool journaled_bad[MaxBlocks]{};
+    uint64_t bad_log_seq[MaxBlocks]{};
+    uint16_t bad_log_blk[MaxBlocks]{};
     BlockMeta blocks_[MaxBlocks]{};
     FileSlot files_[MaxFiles]{};
     uint8_t page_buf_[PageBytes]{};
@@ -775,11 +779,11 @@ public:
         evacuating_ = false;
         for (size_t i = 0; i < MaxFiles; ++i) files_[i] = {};
 
-        bool journaled_bad[MaxBlocks]{};
-        uint64_t bad_log_seq[MaxBlocks]{};
-        uint16_t bad_log_blk[MaxBlocks]{};
+        // Reset scratch on remount.
         for (uint32_t b = 0; b < block_count_; ++b) {
             blocks_[b] = {};
+            journaled_bad[b] = false;
+            bad_log_seq[b] = 0;
             bad_log_blk[b] = UINT16_MAX;
         }
 

@@ -333,6 +333,21 @@ void test_elf_loader_riscv_and_arm() {
            elf::LoadStatus::ok);
     assert(mod.relocations_applied == 4u);
 
+    // LO before HI, rounding carry, both instruction layouts, and a missing pair.
+    rv_full[0] = 0x17;
+    auto pair = build_synthetic_elf32(243u, true, rv_full, "nexrt_log", {
+        {4,1,24,0}, {8,1,25,0}, {0,1,23,0x8ab}});
+    assert(loader.load(pair.data(), pair.size(), arena, sizeof(arena), cfg, mod) == elf::LoadStatus::ok);
+    assert(read_u32(arena) == 0x1017 && read_u32(arena+4) == 0x8ab00013);
+    assert(read_u32(arena+8) == 0x8a0005a3);
+    const auto orphan = build_synthetic_elf32(243u, true, rv_full, "nexrt_log", {{4,1,24,0}});
+    assert(loader.load(orphan.data(), orphan.size(), arena, sizeof(arena), cfg, mod) ==
+           elf::LoadStatus::unsupported_reloc);
+    const uint32_t symtab = read_u32(pair.data()+read_u32(pair.data()+32)+4*40+16);
+    pair[symtab+20] = 21; // .text has only 20 bytes
+    assert(loader.load(pair.data(), pair.size(), arena, sizeof(arena), cfg, mod) ==
+           elf::LoadStatus::unresolved_symbol);
+
     // Out-of-range R_RISCV_JAL (> +/- 1 MiB) fails closed.
     const auto rv_bad_jal = build_synthetic_elf32(243u, true, rv_full, "nexrt_log", {
         {12u, 1u, 17u, 0x00200000}, // +2 MiB -> out of range
