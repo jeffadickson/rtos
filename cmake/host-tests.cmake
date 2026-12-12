@@ -98,6 +98,13 @@ foreach(seed IN ITEMS 42 3735928559 4294967295)
 endforeach()
 rtos_host_test(ipc_wait_order_test NAME ipc_wait_order SYNC SOURCES tests/ipc_wait_order.cpp LIBRARIES rtos_sync_model)
 rtos_host_test(safe_concurrency_test NAME safe_concurrency SYNC SOURCES tests/safe_concurrency.cpp LIBRARIES rtos_sync_model)
+rtos_host_test(smp_selection_test NAME smp_selection SOURCES tests/smp_selection.cpp)
+target_compile_definitions(smp_selection_test PRIVATE RTOS_CPU_COUNT=2 RTOS_SMP=1)
+# Match Thread layout across the trap fixture and synchronization implementation.
+rtos_host_test(trap_review_test NAME trap_review SYNC SOURCES tests/trap_review.cpp src/sync.cpp src/mutex.cpp)
+target_include_directories(trap_review_test PRIVATE tests/port_model)
+target_compile_definitions(trap_review_test PRIVATE RTOS_TRACE=1 RTOS_STACK_WATERMARK=1
+  RTOS_TICKLESS=1 RTOS_BUDGET_WATCHDOG=1)
 rtos_host_test(rtos_gaps_test NAME rtos_gaps SYNC SOURCES tests/rtos_gaps.cpp LIBRARIES rtos_sync_model)
 rtos_host_test(tier1_flight_test NAME tier1_flight SYNC SOURCES tests/tier1_flight.cpp LIBRARIES rtos_sync_model)
 rtos_host_test(tier2_monitor_test NAME tier2_monitor SOURCES tests/tier2_monitor.cpp src/monitor.cpp LIBRARIES rtos_options)

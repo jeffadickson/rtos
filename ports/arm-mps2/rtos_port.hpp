@@ -2,7 +2,7 @@
 /** @file
  * @brief QEMU MPS2 AN385 Cortex-M3 simulation port, privileged single CPU.
  * SVC remains callable inside BASEPRI critical sections; SysTick is masked.
- * No external IRQ dispatch, FPU, MPU, TLS or board qualification is supplied.
+ * No FPU, TLS or board qualification is supplied.
  */
 #include <stddef.h>
 #include <stdint.h>
@@ -83,7 +83,13 @@ inline void install_vector(){
     timer[0]=0;timer[2]=UINT32_MAX;timer[1]=RTOS_ARM_TIMER_INITIAL;timer[0]=1;
 }
 inline void enable_timer(){} // arm() enables SysTick; BASEPRI holds it until dispatch.
-inline void enable_external_irq(){} // Board BSP enables specific NVIC lines when wired.
+#define RTOS_NVIC_LINES 32
+inline void enable_external_irq(unsigned line) {
+    // All registered IRQs must be masked by BASEPRI and cannot nest each other.
+    reinterpret_cast<volatile uint8_t*>(0xe000e400)[line] = 0x80;
+    *reinterpret_cast<volatile uint32_t*>(0xe000e100) = 1u << line;
+    asm volatile("dsb\nisb" ::: "memory");
+}
 /// Optional ARMv7-M MPU Region 0 read-only 32-byte stack guard.
 inline void configure_protection(uintptr_t stack_begin, size_t stack_bytes){
 #if RTOS_HW_PROTECT

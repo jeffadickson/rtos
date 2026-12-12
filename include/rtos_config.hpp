@@ -154,3 +154,15 @@ static_assert(RTOS_SCRIPT == 0 || RTOS_SCRIPT == 1);
 static_assert(RTOS_CAMEO_EMBED == 0 || RTOS_CAMEO_EMBED == 1);
 static_assert(RTOS_ELF_LOADER == 0 || RTOS_ELF_LOADER == 1);
 static_assert(RTOS_AMP == 0 || RTOS_AMP == 1);
+
+#ifndef RTOS_CPU_COUNT
+#define RTOS_CPU_COUNT 1
+#endif
+#ifndef RTOS_SMP
+#define RTOS_SMP 0
+#endif
+static_assert(RTOS_CPU_COUNT == 1 || RTOS_CPU_COUNT == 2);
+static_assert(RTOS_SMP == 0 || RTOS_SMP == 1);
+static_assert(!RTOS_SMP || RTOS_CPU_COUNT == 2);
+static_assert(RTOS_CPU_COUNT == 1 || (!RTOS_FLIGHT_BUILD && !RTOS_HW_SCHED &&
+              !RTOS_TICKLESS && !RTOS_HW_PROTECT), "Unsupported multicore profile");

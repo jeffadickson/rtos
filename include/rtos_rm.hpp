@@ -3,7 +3,7 @@
  * @brief RTEMS-style Rate Monotonic Period manager (RTOS_RM_PERIOD, zero heap).
  *
  * Supervises periodic real-time control loops: tracks total periods, deadline
- * misses, and observed min/max/avg execution cycles (live WCET telemetry).
+ * misses, and observed min/max/avg elapsed work cycles (including preemption).
  */
 #include <stddef.h>
 #include <stdint.h>
@@ -41,6 +41,7 @@ public:
 
     /// Start or complete one period using explicit caller-provided tick/cycle readings (host & target testable).
     Result step(Tick period_ticks, Tick now_tick, uint64_t now_cycles, Tick& out_sleep_ticks) {
+        detail::Critical lock;
         out_sleep_ticks = 0u;
         if (period_ticks == 0u || period_ticks > 0x7fffffffu) return Result::invalid;
 
@@ -82,18 +83,26 @@ public:
     }
 
     /// Convenience firmware loop call: sleeps until the next period boundary and records misses.
-    Result wait(Tick period_ticks, uint64_t now_cycles = 0u) {
+    Result wait(Tick period_ticks) {
+        detail::Critical lock;
         Tick delay = 0u;
-        const Result r = step(period_ticks, ticks(), now_cycles, delay);
+        const Result r = step(period_ticks, ticks(), timer_cycles(), delay);
         if (r == Result::ok && delay > 0u) {
-            (void)sleep_for(delay);
+            Tick anchor = next_deadline_ - period_ticks - period_ticks;
+            if (!sleep_until(anchor, period_ticks)) return Result::context;
+            // Measure elapsed timer cycles during work, excluding voluntary sleep.
+            work_start_cycles_ = timer_cycles();
         }
         return r;
     }
 
-    void cancel() { active_ = false; }
+    /// Legacy caller-provided cycle stamps cannot measure both sides of sleep.
+    Result wait(Tick period_ticks, uint64_t) { return wait(period_ticks); }
+
+    void cancel() { detail::Critical lock; active_ = false; }
 
     void reset_stats() {
+        detail::Critical lock;
         count_ = 0u;
         missed_ = 0u;
         min_cycles_ = 0u;
@@ -102,6 +111,7 @@ public:
     }
 
     RateMonotonicStats stats() const {
+        detail::Critical lock;
         return {count_, missed_, min_cycles_, max_cycles_, total_cycles_, period_, active_};
     }
 };

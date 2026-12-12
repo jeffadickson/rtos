@@ -22,27 +22,28 @@ struct TelemetryMsg {
     uint32_t ticks{};
 };
 
-rtos::boot::BootHandoff retained_handoff{};
-rtos::watchdog::CrashRecord retained_crash{};
-rtos::boot::HealthManager health{};
-rtos::RateMonotonicPeriod rm_control{};
-rtos::FixedPool<32, 4> packet_pool{};
-rtos::WorkQueue<4> work_queue{};
-rtos::Barrier<2> startup_barrier{};
-rtos::EpochClock epoch_clock{};
-rtos::Topic<TelemetryMsg, 2> telem_topic{};
-rtos::trace::TraceRing<16> flight_trace{};
-rtos::storage::mocks::SerialNorMock<4, 2, 128> nor_mock{};
-rtos::storage::SerialNorAdapter nor_adapter{};
-rtos::storage::JournalFs<4, 2, 128> vault{};
+constinit rtos::boot::BootHandoff retained_handoff{};
+constinit rtos::watchdog::CrashRecord retained_crash{};
+constinit rtos::boot::HealthManager health{};
+constinit rtos::RateMonotonicPeriod rm_control{};
+constinit rtos::FixedPool<32, 4> packet_pool{};
+constinit rtos::WorkQueue<4> work_queue{};
+constinit rtos::Barrier<2> startup_barrier{};
+constinit rtos::EpochClock epoch_clock{};
+constinit rtos::Topic<TelemetryMsg, 2> telem_topic{};
+constinit rtos::trace::TraceRing<16> flight_trace{};
+constinit rtos::storage::mocks::SerialNorMock<4, 2, 128> nor_mock{};
+constinit rtos::storage::SerialNorAdapter nor_adapter{};
+constinit rtos::storage::JournalFs<4, 2, 128> vault{};
 
-rtos::Thread t_ctrl, t_work;
-rtos::Stack<1024> s_ctrl, s_work;
+constinit rtos::Thread t_ctrl, t_work;
+constinit rtos::Stack<1024> s_ctrl, s_work;
 volatile uint32_t telem_observed{};
 
 void on_telem(const TelemetryMsg& msg, void*) {
     telem_observed = msg.seq;
-    flight_trace.record(msg.ticks, rtos::trace::ev_user_base, 1u, msg.seq);
+    rtos::detail::ServiceLock lock;
+    flight_trace.record(rtos::timer_cycles(), rtos::trace::ev_user_base, 1u, msg.seq);
 }
 
 void deferred_work(void* arg) {
@@ -55,7 +56,7 @@ void control_task(void*) {
     (void)health.confirm_boot_healthy();
     uint32_t seq = 0;
     for (;;) {
-        (void)rm_control.wait(10u, rtos::ticks());
+        (void)rm_control.wait(10u);
         ++seq;
         telem_topic.publish({seq, rtos::ticks()});
         void* blk = nullptr;
@@ -70,7 +71,7 @@ void control_task(void*) {
 void worker_task(void*) {
     (void)startup_barrier.wait(50u);
     for (;;) {
-        (void)work_queue.poll_one(rtos::ticks(), 10u);
+        (void)work_queue.run_one(10u);
     }
 }
 
@@ -79,6 +80,15 @@ void worker_task(void*) {
 int main() {
     rtos::boot::bootloader_prepare_handoff(retained_handoff, rtos::boot::BootReason::power_on, 0xF1160001u, 3u);
     (void)health.initialize(&retained_handoff, &retained_crash);
+    (void)rtos::register_hooks({
+        [](uint64_t cycles, uint16_t id, unsigned cpu, uint32_t arg) {
+            flight_trace.record(cycles, id, static_cast<uint16_t>(cpu), arg);
+        },
+        [](rtos::Tick now, unsigned) {
+            // PC, stalled task and last check-in are unavailable at generic stop().
+            health.record_fatal(2, UINT32_MAX, UINT32_MAX, now, UINT32_MAX);
+        }
+    });
     (void)epoch_clock.initialize(RTOS_TICK_HZ);
     (void)telem_topic.subscribe(on_telem, nullptr);
     (void)nor_adapter.initialize(nor_mock.spi_bus(), 4u, 2u, 128u);

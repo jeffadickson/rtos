@@ -1,6 +1,6 @@
 #pragma once
 /** @file rtos.hpp
- * @brief Static single-hart thread API; see the Sphinx API and metrics chapters.
+ * @brief Static thread API; see the Sphinx API and metrics chapters.
  * All functions below are main/application-thread APIs, never peripheral-ISR APIs.
  * Objects, stacks, arguments and borrowed names must outlive kernel execution.
  */
@@ -10,6 +10,14 @@
 #include "rtos_wait.hpp"
 
 namespace rtos {
+/// Dense processor index, zero on a single processor. May change across preemption.
+unsigned cpu_id();
+#if RTOS_SMP
+/// Set a nonempty two-CPU eligibility mask after create and before start.
+bool set_affinity(Thread&, uint8_t mask);
+/// Join the boot CPU's sealed scheduler after start() publishes its clock.
+[[noreturn]] void start_secondary();
+#endif
 using Entry = void (*)(void*);
 using IrqHandler = void (*)(void*);
 using Tick = uint32_t;
@@ -23,6 +31,11 @@ enum class State : uint8_t { unused, ready, sleeping, finished, blocked, quarant
 struct Thread {
     /// Saved frame belongs to the port; entry/argument are the application call.
     uint32_t* context{};
+#if RTOS_SMP
+    uint8_t affinity{3};       // Boot mask, bit n permits execution on CPU n.
+    unsigned suspended_depth{}; // Critical nesting travels with a migrated frame.
+    bool dispatched{};         // Reserved by exactly one CPU while running.
+#endif
     Entry entry{};
     void* argument{};
     Tick wake{};
@@ -86,12 +99,24 @@ template<size_t N>
 bool create(Thread& t, Entry e, void* arg, uint8_t p, Stack<N>& s, const char* name = nullptr) {
     return create(t, e, arg, p, s.words, N, name);
 }
-/** @brief Register a single boot-static external peripheral IRQ handler.
+/** @brief Register a boot-static handler on peripheral input zero.
  * Must be called before start(). The handler runs in interrupt context and may
  * invoke *_from_isr() primitives; any woken higher-priority thread is scheduled
  * immediately upon IRQ exit without waiting for the next timer tick.
  */
 bool register_external_irq(IrqHandler handler, void* context = nullptr);
+/// NVIC lines 0..31 on MPS2. A single machine interrupt input uses line zero.
+bool register_external_irq(unsigned line, IrqHandler handler, void* context);
+/// Hooks run serialized in trap context. No blocking, re-entry or allocation.
+struct KernelHooks {
+    void (*event)(uint64_t cycles, uint16_t event_id, unsigned cpu, uint32_t argument){};
+    void (*fatal)(Tick now, unsigned cpu){};
+};
+bool register_hooks(KernelHooks hooks);
+#if RTOS_SYNC
+/// Cancel a sleep or pending IPC wait without manufacturing a successful grant.
+bool abort_wait(Thread&);
+#endif
 /** @brief Configure a per-thread continuous execution budget (WCET watchdog).
  * Requires RTOS_BUDGET_WATCHDOG=1; returns false when disabled or unregistered.
  * Zero disables enforcement for that thread. Overrun transitions the thread to
@@ -125,6 +150,8 @@ detail::WaitResult wait_notification(uint32_t& received, Tick timeout = 0, uint3
 #endif
 /// Read the wrapping logical tick count under IRQ masking; zero before start.
 Tick ticks();
+/// Monotonic timer cycles, in start() clock units.
+uint64_t timer_cycles();
 /// Finish the caller permanently; owned mutexes become explicitly owner-dead.
 [[noreturn]] void exit();
 // Boot-registered threads only; reconsiders priorities immediately without rotating peers.
@@ -156,14 +183,14 @@ SystemInfo snapshot(ThreadInfo* output, size_t capacity);
  * used_bytes includes the guard reservation and initial context frame; with an
  * incomplete scan it is an upper estimate of the paint-derived use. Paint can
  * match real data and does not prove headroom or account for untouched reserved
- * stack frames. inspected_bytes excludes the separate one-word guard check.
+ * stack frames. inspected_bytes excludes the separate four-word guard check.
  */
 struct StackUsage {
     size_t capacity_bytes{},inspected_bytes{},untouched_bytes{},used_bytes{};
     bool watermark_enabled{},complete{},guard_ok{};
 };
 /** @brief Inspect a registered stack under the local interrupt mask.
- * At most floor(budget_bytes/4) paint words plus one guard word are read. No
+ * At most floor(budget_bytes/4) paint words plus four guard words are read. No
  * allocation, scheduling or rescan is hidden in this call. The default 256-byte
  * budget can produce an incomplete observation. Full scans require an explicit
  * larger budget and corresponding interrupt-latency allowance. Invalid identities

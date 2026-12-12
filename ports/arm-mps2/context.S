@@ -3,7 +3,7 @@
  * This handler prefixes BASEPRI, EXC_RETURN and r4-r11: 18 words / 72 bytes.
  * Handler C++ uses the separate boot/MSP stack; application frames stay on PSP.
  * SVC priority 0 permits synchronous blocking with BASEPRI=0x80; SysTick is
- * priority 0x80. Kernel handlers do not nest. External IRQs remain disabled.
+ * priority 0x80. Kernel handlers do not nest. NVIC lines share SysTick priority.
  * No FP, privilege changes, TLS or arbitrary nested exception support exists.
  */
 .syntax unified
@@ -17,6 +17,12 @@
 SVC_Handler:
  movs r1,#11                 /* rtos_trap cause: explicit yield/block. */
  b arm_context               /* LR still holds architectural EXC_RETURN. */
+.global External_Handler
+.type External_Handler,%function
+.thumb_func
+External_Handler:
+ mrs r1,ipsr                 /* Preserve the actual NVIC exception number. */
+ b arm_context
 .type SysTick_Handler,%function
 .thumb_func
 SysTick_Handler:

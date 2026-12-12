@@ -1,4 +1,12 @@
 cmake_minimum_required(VERSION 3.22)
+# Standalone dual-core simulation uses Clang for both architectures. Keep
+# single-board catalogue validation and toolchains independent of this matrix.
+if(RTOS_TARGET_ID STREQUAL "qemu-virt-dual")
+  project(nexrt_dual NONE)
+  enable_testing()
+  add_subdirectory(ports/multicore)
+  return()
+endif()
 include(cmake/platform.cmake)
 project(riscue_rtos VERSION 0.2.0 LANGUAGES C CXX ASM)
 include(CheckCXXCompilerFlag)

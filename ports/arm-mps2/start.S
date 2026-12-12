@@ -1,6 +1,6 @@
 /* Simulation startup: QEMU ELF loader installs text/data at their linked VMAs.
  * No ROM copying, constructors, libc startup or heap. The CPU reads the vector
- * table at zero. Every exception except SVC/SysTick fails through the test sink.
+ * table at zero. Every unsupported exception fails through the test sink.
  */
 .syntax unified
 .cpu cortex-m3
@@ -20,7 +20,7 @@ arm_vectors:
  .word rtos_arm_fault        /* PendSV is deliberately unused by this port. */
  .word SysTick_Handler       /* Exception 15: preemption and deadlines. */
  .rept 32
- .word rtos_arm_fault        /* Peripheral IRQs are not enabled by this BSP. */
+ .word External_Handler
  .endr
 .section .text.start,"ax",%progbits
 .global Reset_Handler

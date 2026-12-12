@@ -1,0 +1,83 @@
+cmake_minimum_required(VERSION 3.22)
+project(nexrt_multicore NONE)
+# These are simulation-only images. Do not silently accept flight overrides.
+if(DEFINED RTOS_CPU_COUNT AND NOT RTOS_CPU_COUNT STREQUAL "2")
+  message(FATAL_ERROR "Dual-core virt requires two CPUs")
+endif()
+set(RTOS_MULTIPROCESSING both CACHE STRING "Select amp, smp, or both")
+if(NOT RTOS_MULTIPROCESSING MATCHES "^(amp|smp|both)$")
+  message(FATAL_ERROR "Choose amp, smp or both")
+endif()
+if(RTOS_FLIGHT_BUILD OR RTOS_HW_SCHED OR RTOS_HW_PROTECT OR RTOS_TICKLESS OR RTOS_RISCUE_BANKED)
+  message(FATAL_ERROR "Unsupported option for dual-core QEMU")
+endif()
+enable_testing()
+find_program(CLANG NAMES clang++-20 clang++-19 clang++ REQUIRED)
+find_program(LLD NAMES ld.lld-20 ld.lld-19 ld.lld REQUIRED)
+find_program(OBJCOPY NAMES llvm-objcopy-20 llvm-objcopy-19 llvm-objcopy REQUIRED)
+find_program(GCC_RV riscv64-unknown-elf-gcc REQUIRED)
+find_program(QEMU_RV qemu-system-riscv32 REQUIRED)
+find_program(QEMU_ARM qemu-system-aarch64 REQUIRED)
+execute_process(COMMAND ${GCC_RV} -march=rv32im -mabi=ilp32 -print-libgcc-file-name
+    OUTPUT_VARIABLE LIBGCC OUTPUT_STRIP_TRAILING_WHITESPACE COMMAND_ERROR_IS_FATAL ANY)
+get_filename_component(root "../.." ABSOLUTE)
+set(app "${root}/examples/multicore.cpp" CACHE FILEPATH "Application defining multicore_main")
+file(GLOB_RECURSE headers CONFIGURE_DEPENDS ${root}/include/*.hpp ${root}/src/*.hpp)
+foreach(arch IN ITEMS arm rv)
+  if(arch STREQUAL arm)
+    set(flags --target=aarch64-none-elf -mgeneral-regs-only -mno-outline-atomics)
+    set(base 0x40080000)
+    set(peer 0x41000000)
+    set(mail 0x42000000)
+    set(extra)
+    set(qemu ${QEMU_ARM} -M virt,gic-version=2 -cpu cortex-a53 -semihosting)
+  else()
+    set(flags --target=riscv32-none-elf -march=rv32ima_zicsr -mabi=ilp32 -msmall-data-limit=0)
+    set(base 0x80000000)
+    set(peer 0x81000000)
+    set(mail 0x82000000)
+    set(extra ${root}/ports/riscue/context.S ${LIBGCC})
+    set(qemu ${QEMU_RV} -M virt -bios none)
+  endif()
+  foreach(mode IN ITEMS amp smp)
+    if(NOT RTOS_MULTIPROCESSING STREQUAL "both" AND NOT RTOS_MULTIPROCESSING STREQUAL mode)
+      continue()
+    endif()
+    set(name ${arch}-${mode})
+    set(sources ${arch}.S ${root}/src/kernel.cpp ${root}/src/memory.cpp
+        ${root}/src/sync.cpp ${root}/src/mutex.cpp ${app} ${extra})
+    set(load_peer)
+    set(images primary)
+    if(mode STREQUAL amp)
+      list(APPEND images secondary)
+      set(load_peer -device loader,file=${name}-peer.elf)
+    endif()
+    set(outputs)
+    foreach(image IN LISTS images)
+      set(name ${arch}-${mode})
+      set(origin ${base})
+      if(image STREQUAL secondary)
+        set(name ${name}-peer)
+        set(origin ${peer})
+      endif()
+      list(APPEND outputs ${name}.elf ${name}.bin)
+      add_custom_command(OUTPUT ${name}.elf ${name}.bin
+      COMMAND ${CLANG} ${flags} --ld-path=${LLD} -O2 -g -ffreestanding -nostdlib
+        -fno-exceptions -fno-rtti -fno-unwind-tables -fno-asynchronous-unwind-tables
+        -Wall -Wextra -Werror -std=c++26 -DRTOS_TRACE=1 -DRTOS_SYNC=1 -DRTOS_CPU_COUNT=2
+        -DSECONDARY=$<STREQUAL:${image},secondary>
+        -DRTOS_SMP=$<STREQUAL:${mode},smp> -DRTOS_AMP=$<STREQUAL:${mode},amp>
+        -I. -I${root}/include -I${root}/src ${sources}
+        -Wl,--defsym=image_base=${origin},--defsym=peer_base=${peer},--defsym=mail_base=${mail},-T,link.ld -o ${CMAKE_CURRENT_BINARY_DIR}/${name}.elf
+      COMMAND ${OBJCOPY} -O binary ${CMAKE_CURRENT_BINARY_DIR}/${name}.elf ${CMAKE_CURRENT_BINARY_DIR}/${name}.bin
+      WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+      DEPENDS ${sources} ${headers} rtos_port.hpp ../riscue/rtos_port.hpp link.ld VERBATIM)
+    endforeach()
+    set(name ${arch}-${mode})
+    add_custom_target(${name} ALL DEPENDS ${outputs})
+    add_test(NAME ${name} COMMAND ${qemu} ${load_peer} -smp 2 -nic none -display none -monitor none -serial stdio
+      -kernel ${name}.$<IF:$<STREQUAL:${arch},arm>,bin,elf>)
+    set_tests_properties(${name} PROPERTIES TIMEOUT 10 PASS_REGULAR_EXPRESSION "NexRT PASS"
+        FAIL_REGULAR_EXPRESSION "NexRT FAIL")
+  endforeach()
+endforeach()

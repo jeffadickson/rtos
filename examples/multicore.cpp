@@ -1,0 +1,123 @@
+/** Two-CPU end-to-end QEMU witness. Success requires real timer wakeups,
+ * cross-core progress and (SMP only) migration of a live stack. */
+#include "rtos_amp.hpp"
+#include "rtos_sync.hpp"
+#include "rtos_trace.hpp"
+
+namespace {
+constinit rtos::Thread threads[3];
+constinit rtos::Stack<4096> stacks[3];
+
+[[noreturn]] void finish(bool pass) {
+#if defined(__riscv)
+    auto* uart = reinterpret_cast<volatile uint8_t*>(0x10000000);
+#else
+    auto* uart = reinterpret_cast<volatile uint32_t*>(0x09000000);
+#endif
+    for (auto* p = pass ? "NexRT PASS\n" : "NexRT FAIL\n"; *p; ++p) *uart = *p;
+#if defined(__riscv)
+    *reinterpret_cast<volatile uint32_t*>(0x100000) = pass ? 0x5555 : 0x13333;
+#else
+    // QEMU semihosting SYS_EXIT_EXTENDED.
+    uint64_t reason[] = {0x20026, pass ? 0u : 1u};
+    register uintptr_t op asm("x0") = 0x20;
+    register uintptr_t args asm("x1") = reinterpret_cast<uintptr_t>(reason);
+    asm volatile("hlt #0xf000" :: "r"(op), "r"(args) : "memory");
+#endif
+    for (;;) {}
+}
+
+#if RTOS_SMP
+constinit rtos::Semaphore baton(1,1);
+unsigned passes;
+unsigned migrated;
+unsigned done;
+unsigned seen;
+unsigned ipis;
+constinit rtos::Thread listener, sender;
+constinit rtos::Stack<4096> listen_stack, send_stack;
+
+// Observe actual remote interrupt delivery, independent of periodic time slicing.
+void trace_event(uint64_t, uint16_t event, unsigned, uint32_t cause) {
+    if (event == rtos::trace::ev_irq_enter && (cause == 1 || cause == 0x80000003u))
+        __atomic_fetch_add(&ipis, 1u, __ATOMIC_RELAXED);
+}
+void listen(void*) {
+    uint32_t value{};
+    if (rtos::wait_notification(value, 500) != rtos::Result::ok || value != 42 ||
+        rtos::cpu_id() != 1) finish(false);
+}
+void send(void*) {
+    rtos::ThreadInfo first{};
+    do {
+        rtos::snapshot(&first, 1);
+        if (first.state == rtos::State::blocked) break;
+        rtos::yield();
+    } while (rtos::ticks() < 500);
+    if (first.id != &listener || first.state != rtos::State::blocked ||
+        rtos::notify(listener, 42) != rtos::Result::ok) finish(false);
+}
+
+// Force preemptions, park inside IPC and verify mutual exclusion after migration.
+void worker(void* arg) {
+    const unsigned first = rtos::cpu_id();
+    for (unsigned i = 0; i < 300; ++i) {
+        if (baton.acquire(500) != rtos::Result::ok) finish(false);
+        const unsigned before = passes;
+        if ((i % 23) == 0) rtos::sleep_for(1);
+        if (passes != before) finish(false);
+        passes = before + 1;
+        const unsigned cpu = rtos::cpu_id();
+        if (arg && cpu != 1) finish(false);
+        seen |= 1u << cpu;
+        if (cpu != first) ++migrated;
+        if (baton.release() != rtos::Result::ok) finish(false);
+        rtos::yield();
+    }
+    if (__atomic_add_fetch(&done,1u,__ATOMIC_ACQ_REL) == 3)
+        finish(__atomic_load_n(&ipis,__ATOMIC_RELAXED) && passes == 900 && migrated && seen == 3 && rtos::ticks() >= 42);
+}
+#else
+// Both ELFs reserve the same page. CPU 0 zeros it before releasing CPU 1.
+struct SharedPage {
+    rtos::amp::AmpChannel<unsigned, 8> request, reply;
+};
+[[gnu::section(".mailbox")]] constinit SharedPage page;
+void worker(void*) {
+    const auto cpu = rtos::cpu_id();
+    for (unsigned i = 1; i <= 32; ++i) {
+        unsigned message;
+        if (!cpu && !page.request.send(i)) finish(false);
+        while (!(cpu ? page.request : page.reply).receive(message)) rtos::sleep_for(1);
+        if (message != (cpu ? i : i+100)) finish(false);
+        if (cpu && !page.reply.send(message+100)) finish(false);
+        rtos::sleep_for(1);
+    }
+    if (!cpu) finish(rtos::ticks() >= 32);
+}
+#endif
+}
+
+extern "C" [[noreturn]] void multicore_main(unsigned cpu) {
+#if defined(__riscv)
+    const uint32_t hz = 10000000; // virt CLINT timebase
+#else
+    uint64_t hz;
+    asm volatile("mrs %0,cntfrq_el0" : "=r"(hz));
+#endif
+#if RTOS_SMP
+    if (!rtos::register_hooks({trace_event, nullptr})) finish(false);
+    if (cpu) rtos::start_secondary();
+    if (!rtos::create(listener, listen, nullptr, 5, listen_stack) ||
+        !rtos::create(sender, send, nullptr, 4, send_stack) ||
+        !rtos::set_affinity(listener, 2) || !rtos::set_affinity(sender, 1)) finish(false);
+    for (unsigned i = 0; i < 3; ++i)
+        if (!rtos::create(threads[i], worker, i == 0 ? &threads[0] : nullptr, 2, stacks[i])) finish(false);
+    if (rtos::set_affinity(threads[0], 0) || rtos::set_affinity(threads[0], 4) ||
+        !rtos::set_affinity(threads[0], 2)) finish(false);
+#else
+    if (cpu != SECONDARY) finish(false);
+    if (!rtos::create(threads[cpu], worker, nullptr, 2, stacks[cpu])) finish(false);
+#endif
+    rtos::start(hz);
+}

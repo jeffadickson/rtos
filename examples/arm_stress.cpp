@@ -150,7 +150,18 @@ void token_worker(void* tag){
     }
     check(completed.set(second?8:32)==rtos::Result::ok,"token completion");
 }
+// Software-pend two distinct NVIC inputs to exercise IPSR and ISR capability.
+static rtos::EventFlags irq_seen;
+static uint32_t irq_masks[]{1, 2};
+void peripheral(void* mask) {
+    check(irq_seen.set_from_isr(*static_cast<uint32_t*>(mask)) == rtos::Result::ok, "IRQ context");
+}
 void coordinator(void*){
+    check(!rtos::register_external_irq(3, peripheral, irq_masks), "IRQ seal");
+    *reinterpret_cast<volatile uint32_t*>(0xe000e200) = (1u << 2) | (1u << 7);
+    uint32_t observed{};
+    check(irq_seen.wait_all(3, observed, 10) == rtos::Result::ok && observed == 3, "NVIC fan-in");
+    report("PASS: NVIC lines 2 and 7\n");
     report("ARM stress: real Cortex-M3 kernel, static queues/semaphores/mutexes\n");
     check(rtos_arm_callee_canary(0)==1,"callee-saved register canary");
     check(rtos_arm_callee_canary(1)==0,"callee canary negative probe");
@@ -289,6 +300,10 @@ extern "C" void rtos_arm_stress_counter(uint64_t extended,uint32_t low){
 /// All unexpected exceptions terminate the simulator with a distinct failure.
 extern "C" [[noreturn]] void rtos_arm_fault(){fail("unexpected ARM exception/main return");}
 int main(){
+    check(rtos::register_external_irq(2, peripheral, irq_masks), "register IRQ2");
+    check(rtos::register_external_irq(7, peripheral, irq_masks+1), "register IRQ7");
+    check(!rtos::register_external_irq(2, peripheral, irq_masks), "duplicate IRQ");
+    check(!rtos::register_external_irq(32, peripheral, irq_masks), "invalid IRQ");
     constexpr rtos::Entry entries[]{producer,producer,consumer,token_worker,token_worker,low_owner,high_waiter,cpu_load,coordinator};
     constexpr uint8_t priorities[]{2,2,2,2,2,1,4,2,5};
     for(unsigned i=0;i<9;++i){

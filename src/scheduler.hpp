@@ -102,11 +102,17 @@ struct Scheduler {
         }
         return soonest;
     }
-    Thread* pick(Thread* previous = nullptr, bool rotate = true) {
-        if (!rotate && previous && previous->state == State::ready && contains(*previous)) {
+    static bool available(const Thread& t, [[maybe_unused]] unsigned cpu) {
+#if RTOS_SMP
+        if (t.dispatched || !(t.affinity & (1u << cpu))) return false;
+#endif
+        return t.state == State::ready;
+    }
+    Thread* pick(Thread* previous = nullptr, bool rotate = true, unsigned cpu = 0) {
+        if (!rotate && previous && available(*previous, cpu) && contains(*previous)) {
             bool higher = false;
             for (unsigned i=0; i<count; ++i) {
-                if (threads[i]->state == State::ready && priority(*threads[i]) > priority(*previous)) {
+                if (available(*threads[i], cpu) && priority(*threads[i]) > priority(*previous)) {
                     higher = true;
                     break;
                 }
@@ -122,7 +128,7 @@ struct Scheduler {
         for (unsigned i=0; i<count; ++i) {
             const uint8_t slot = order[i];
             auto* t = threads[slot];
-            if (t->state == State::ready && (!best || priority(*t) > priority(*best))) {
+            if (available(*t, cpu) && (!best || priority(*t) > priority(*best))) {
                 best = t;
                 best_slot = slot;
             }

@@ -9,58 +9,116 @@
 #include "rtos_hw_sched.hpp"
 #endif
 
-namespace {
-rtos::detail::Scheduler scheduler;
-// Idle owns private boot-static storage and consumes no application registry slot.
-rtos::Thread idle_thread;
-rtos::Stack<RTOS_IDLE_STACK_BYTES> idle_stack;
-rtos::Thread* current;
-bool running;
-bool yield_requested;
-rtos::IrqHandler external_irq_handler;
-void* external_irq_context;
-#if RTOS_SYNC
-bool handling_interrupt;
-bool reschedule_pending;
+#include "rtos_trace.hpp"
+
+unsigned rtos::cpu_id() {
+#if RTOS_CPU_COUNT > 1
+    return port::cpu_id();
+#else
+    return 0;
 #endif
-uint32_t period, clock_hz;
-uint64_t deadline;
+}
+
+namespace {
+#ifdef RTOS_NVIC_LINES
+constexpr unsigned irq_count = RTOS_NVIC_LINES;
+#else
+constexpr unsigned irq_count = 1;
+#endif
+struct IrqSlot { rtos::IrqHandler handler; void* context; };
+struct Cpu {
+    rtos::Thread idle_thread;
+    rtos::Stack<RTOS_IDLE_STACK_BYTES> idle_stack;
+    rtos::Thread* current;
+    bool running;
+    bool yield_requested;
+    IrqSlot irq[irq_count];
+    rtos::KernelHooks hooks;
+#if RTOS_SYNC
+    bool handling_interrupt;
+    bool reschedule_pending;
+#endif
+    uint32_t period, clock_hz;
+    uint64_t deadline;
+#if RTOS_SMP
+    unsigned depth;
+    uint32_t tick_rate;
+#endif
 #if RTOS_TICKLESS
-bool tickless_armed;
+    bool tickless_armed;
 #endif
 #if RTOS_METRICS || RTOS_BUDGET_WATCHDOG
-uint64_t boot_time, last_account;
+    uint64_t boot_time, last_account;
 #endif
-#if RTOS_BUDGET_WATCHDOG
-rtos::BudgetFaultHook budget_fault_hook;
+};
+constinit Cpu cpus[RTOS_CPU_COUNT]{};
+Cpu& local() { return cpus[rtos::cpu_id()]; }
+
+struct Registry : rtos::detail::Scheduler {
+#if RTOS_BUDGET_WATCHDOG || RTOS_HW_SCHED
+    rtos::BudgetFaultHook budget_fault_hook{};
+#endif
+};
+constinit Registry registries[RTOS_SMP ? 1 : RTOS_CPU_COUNT]{};
+Registry& registry() { return registries[RTOS_SMP ? 0 : rtos::cpu_id()]; }
+
+#if RTOS_SMP
+uint32_t published_hz;
+uint64_t shared_deadline;
+// FIFO ticket order prevents repeated reacquisition from starving a peer.
+unsigned next_ticket, serving;
+// IRQs are masked before entry. Nesting belongs to the executing context.
+void acquire() {
+    if (local().depth++ == 0) {
+        const unsigned ticket = __atomic_fetch_add(&next_ticket, 1u, __ATOMIC_RELAXED);
+        while (__atomic_load_n(&serving, __ATOMIC_ACQUIRE) != ticket) {}
+    }
+}
+void release() {
+    if (--local().depth == 0) (void)__atomic_fetch_add(&serving, 1u, __ATOMIC_RELEASE);
+}
+#else
+void acquire() {}
+void release() {}
 #endif
 #if RTOS_HW_SCHED
 constexpr rtos::hw_sched::MmioDriver hw_driver(RTOS_HWSCHED_BASE);
 #endif
-constexpr uint32_t guard_value = 0x51accede;
+[[maybe_unused]] constexpr uint32_t guard_value = 0x51accede;
 using rtos::port::time_now;
-void arm() { rtos::port::arm(deadline); }
+void arm() { rtos::port::arm(local().deadline); }
 
 struct Lock {
     rtos::port::InterruptState previous;
-    Lock() : previous(rtos::port::mask_interrupts()) {}
-    ~Lock() { rtos::port::restore_interrupts(previous); }
+    Lock() : previous(rtos::port::mask_interrupts()) { acquire(); }
+    ~Lock() { release(); rtos::port::restore_interrupts(previous); }
 };
 
-[[noreturn]] void stop() { rtos::port::halt(); }
+[[noreturn]] void stop() {
+    if (local().hooks.fatal) local().hooks.fatal(registry().now, rtos::cpu_id());
+    rtos::port::halt();
+}
+void emit(uint16_t event, uint32_t arg) {
+#if RTOS_TRACE
+    if (local().hooks.event) local().hooks.event(time_now(), event, rtos::cpu_id(), arg);
+#else
+    (void)event;
+    (void)arg;
+#endif
+}
 void idle(void*) {
     for (;;) {
 #if RTOS_TICKLESS
         {
             Lock lock;
-            const rtos::Tick delay = scheduler.next_wake_delay();
-            if (delay > 1 && period > 0) {
-                const uint64_t max_ticks = rtos::port::max_tickless_cycles() / period;
+            const rtos::Tick delay = local().tickless_armed ? 0 : registry().next_wake_delay();
+            if (!local().tickless_armed && delay > 1 && local().period > 0) {
+                const uint64_t max_ticks = rtos::port::max_tickless_cycles() / local().period;
                 const uint64_t suppress = static_cast<uint64_t>(delay) < max_ticks ? delay : max_ticks;
                 if (suppress > 1) {
-                    const uint64_t wake_at = deadline + (suppress - 1u) * period;
+                    const uint64_t wake_at = local().deadline + (suppress - 1u) * local().period;
                     rtos::port::arm(wake_at);
-                    tickless_armed = true;
+                    local().tickless_armed = true;
                 }
             }
         }
@@ -71,13 +129,17 @@ void idle(void*) {
 
 // Every synthesized frame enters here; returning application entries finish via exit().
 extern "C" [[noreturn]] void rtos_entry() {
-    current->entry(current->argument);
+    rtos::Thread* self;
+    { Lock lock; self = local().current; }
+    self->entry(self->argument);
     rtos::exit();
 }
 
 bool guard_ok(const rtos::Thread& t) {
 #if RTOS_STACK_GUARD
-    return *reinterpret_cast<const volatile uint32_t*>(t.stack_begin) == guard_value;
+    auto* words = reinterpret_cast<const volatile uint32_t*>(t.stack_begin);
+    for (unsigned i = 0; i < 4; ++i) if (words[i] != guard_value) return false;
+    return true;
 #else
     (void)t;
     return true;
@@ -85,8 +147,20 @@ bool guard_ok(const rtos::Thread& t) {
 }
 
 #if RTOS_HW_SCHED
+// Peripheral readiness cannot confer a mutex, message or notification.
+void reconcile_ready(rtos::Thread& thread) {
+    if (thread.state == rtos::State::sleeping) thread.state = rtos::State::ready;
+#if RTOS_SYNC
+    if (thread.state == rtos::State::blocked) {
+        if (thread.wait.queue) thread.wait.queue->complete(thread, rtos::Result::cancelled);
+        thread.waiting_notify = false;
+        thread.wait.result = rtos::Result::cancelled;
+        thread.state = rtos::State::ready;
+    }
+#endif
+}
 void sync_hw_slot(const rtos::Thread& t) {
-    if (&t == &idle_thread) return;
+    if (&t == &local().idle_thread) return;
     hw_driver.configure_thread(t.hw_slot, t.state, t.priority, rtos::detail::Scheduler::priority(t));
 }
 #endif
@@ -118,31 +192,31 @@ void initialize(rtos::Thread& t, rtos::Entry e, void* arg, uint8_t priority,
     t.slice_cycles = 0;
 #endif
 #if RTOS_STACK_GUARD
-    *static_cast<uint32_t*>(stack) = guard_value;
+    for (unsigned i = 0; i < 4; ++i) static_cast<uint32_t*>(stack)[i] = guard_value;
 #endif
 }
 
 #if RTOS_METRICS || RTOS_BUDGET_WATCHDOG
 void account(uint64_t now) {
     // Snapshot and trap callers both mask IRQs. Account once to avoid double counting.
-    const uint64_t delta = now - last_account;
-    if (current) {
+    const uint64_t delta = now - local().last_account;
+    if (local().current) {
 #if RTOS_METRICS
-        current->runtime_cycles += delta;
+        local().current->runtime_cycles += delta;
 #endif
 #if RTOS_BUDGET_WATCHDOG
-        if (current != &idle_thread) {
-            current->slice_cycles += delta;
+        if (local().current != &local().idle_thread) {
+            local().current->slice_cycles += delta;
         }
 #endif
     }
-    last_account = now;
+    local().last_account = now;
 }
 #endif
 
 #if RTOS_BUDGET_WATCHDOG
 void check_budget_watchdog(rtos::Thread* thread) {
-    if (!thread || thread == &idle_thread || thread->state != rtos::State::ready) return;
+    if (!thread || thread == &local().idle_thread || thread->state != rtos::State::ready) return;
     if (thread->budget_cycles != 0 && thread->slice_cycles > thread->budget_cycles) {
         const uint64_t used = thread->slice_cycles;
 #if RTOS_SYNC
@@ -153,7 +227,7 @@ void check_budget_watchdog(rtos::Thread* thread) {
 #if RTOS_HW_SCHED
         sync_hw_slot(*thread);
 #endif
-        if (budget_fault_hook) budget_fault_hook(*thread, used);
+        if (registry().budget_fault_hook) registry().budget_fault_hook(*thread, used);
     }
 }
 #endif
@@ -161,37 +235,72 @@ void check_budget_watchdog(rtos::Thread* thread) {
 
 namespace rtos {
 bool create(Thread& t, Entry e, void* arg, uint8_t priority, void* stack, size_t bytes, const char* name) {
+#if RTOS_SMP
+    if (cpu_id() != 0) return false;
+#endif
     // Reject all extents before publication/frame writes. Actual pointer validity
     // cannot be established by an unprotected machine-mode kernel.
     const auto begin = reinterpret_cast<uintptr_t>(stack);
     const auto control = reinterpret_cast<uintptr_t>(&t);
-    if (running || t.state != State::unused || !e || !stack || bytes < 512 ||
+    if (local().running || t.state != State::unused || !e || !stack || bytes < 512 ||
         (begin & 15) || (bytes & 15) || bytes > UINTPTR_MAX - begin ||
         detail::ranges_overlap(begin, bytes, control, sizeof(Thread)) ||
-        scheduler.conflicts(begin, bytes) || scheduler.conflicts(control, sizeof(Thread)) ||
-        !scheduler.add(t)) {
+        registry().conflicts(begin, bytes) || registry().conflicts(control, sizeof(Thread)) ||
+        !registry().add(t)) {
         return false;
     }
     initialize(t, e, arg, priority, stack, bytes, name);
 #if RTOS_HW_SCHED
-    t.hw_slot = static_cast<uint8_t>(scheduler.count - 1);
+    t.hw_slot = static_cast<uint8_t>(registry().count - 1);
     sync_hw_slot(t);
 #endif
     return true;
 }
 
 bool register_external_irq(IrqHandler handler, void* context) {
+    return register_external_irq(0, handler, context);
+}
+
+bool register_external_irq(unsigned line, IrqHandler handler, void* context) {
     Lock lock;
-    if (running || !handler || external_irq_handler) return false;
-    external_irq_handler = handler;
-    external_irq_context = context;
+#if defined(__aarch64__)
+    return false; // GIC port currently reserves all peripheral inputs.
+#endif
+    if (local().running || !handler || line >= irq_count || local().irq[line].handler) return false;
+    local().irq[line] = {handler, context};
     return true;
 }
+
+bool register_hooks(KernelHooks value) {
+    Lock lock;
+    if (local().running) return false;
+    local().hooks = value;
+    return true;
+}
+
+uint64_t timer_cycles() { Lock lock; return time_now(); }
+
+#if RTOS_SYNC
+bool abort_wait(Thread& t) {
+    Lock lock;
+    if (!local().running || local().handling_interrupt || !registry().contains(t) ||
+        (t.state != State::sleeping && t.state != State::blocked)) return false;
+    if (t.wait.queue) t.wait.queue->complete(t, Result::cancelled);
+    t.waiting_notify = false;
+    t.wait.result = Result::cancelled;
+    t.state = State::ready;
+#if RTOS_HW_SCHED
+    sync_hw_slot(t);
+#endif
+    port::reschedule();
+    return true;
+}
+#endif
 
 bool set_execution_budget(Thread& t, uint64_t max_slice_cycles) {
 #if RTOS_BUDGET_WATCHDOG
     Lock lock;
-    if (!scheduler.contains(t) || t.state == State::finished || t.state == State::quarantined) {
+    if (!registry().contains(t) || t.state == State::finished || t.state == State::quarantined) {
         return false;
     }
     t.budget_cycles = max_slice_cycles;
@@ -213,8 +322,8 @@ bool set_execution_budget(Thread& t, uint64_t max_slice_cycles) {
 bool register_budget_fault_hook(BudgetFaultHook hook) {
 #if RTOS_BUDGET_WATCHDOG
     Lock lock;
-    if (running) return false;
-    budget_fault_hook = hook;
+    if (local().running) return false;
+    registry().budget_fault_hook = hook;
     return true;
 #else
     (void)hook;
@@ -226,40 +335,71 @@ bool register_budget_fault_hook(BudgetFaultHook hook) {
     // First dispatch runs from the boot stack with current==nullptr. Its bootstrap
     // frame is discarded; application stacks already hold synthesized entry frames.
     (void)port::mask_interrupts();
-    if (running || !tick_hz || hz < tick_hz ||
-        scheduler.conflicts(reinterpret_cast<uintptr_t>(idle_stack.words), sizeof(idle_stack)) ||
-        scheduler.conflicts(reinterpret_cast<uintptr_t>(&idle_thread), sizeof(idle_thread))) {
+    if (local().running || !tick_hz || hz < tick_hz ||
+        registry().conflicts(reinterpret_cast<uintptr_t>(local().idle_stack.words), sizeof(local().idle_stack)) ||
+        registry().conflicts(reinterpret_cast<uintptr_t>(&local().idle_thread), sizeof(local().idle_thread))) {
         stop();
     }
-    initialize(idle_thread, idle, nullptr, 0, idle_stack.words, sizeof(idle_stack), "idle");
-    period = hz / tick_hz;
-    clock_hz = hz;
-    running = true;
+    initialize(local().idle_thread, idle, nullptr, 0, local().idle_stack.words, sizeof(local().idle_stack), "idle");
+#if RTOS_SMP
+    local().tick_rate = tick_hz;
+#endif
+    local().period = hz / tick_hz;
+    local().clock_hz = hz;
+    local().running = true;
     port::install_vector();
     const auto now = time_now();
 #if RTOS_METRICS || RTOS_BUDGET_WATCHDOG
-    boot_time = last_account = now;
+    local().boot_time = local().last_account = now;
 #endif
-    deadline = now + period;
+    local().deadline = now + local().period;
     arm();
     port::enable_timer();
-    if (external_irq_handler) port::enable_external_irq();
+    for (unsigned line = 0; line < irq_count; ++line) {
+        if (!local().irq[line].handler) continue;
+#ifdef RTOS_NVIC_LINES
+        port::enable_external_irq(line);
+#else
+        port::enable_external_irq();
+#endif
+    }
+#if RTOS_SMP
+    if (cpu_id() == 0) {
+        shared_deadline = local().deadline;
+        __atomic_store_n(&published_hz, hz, __ATOMIC_RELEASE);
+    }
+#endif
 #if RTOS_HW_SCHED
-    hw_driver.start(period, true, RTOS_ROUND_ROBIN != 0);
+    hw_driver.start(local().period, true, RTOS_ROUND_ROBIN != 0);
 #endif
     port::reschedule();
     stop();
 }
 
+#if RTOS_SMP
+bool set_affinity(Thread& t, uint8_t mask) {
+    if (cpu_id() || local().running || !mask || mask > 3 || !registry().contains(t)) return false;
+    t.affinity = mask;
+    return true;
+}
+
+[[noreturn]] void start_secondary() {
+    if (cpu_id() != 1) stop();
+    uint32_t hz;
+    while (!(hz = __atomic_load_n(&published_hz, __ATOMIC_ACQUIRE))) {}
+    start(hz, cpus[0].tick_rate);
+}
+#endif
+
 void yield() {
-    if (!running) return;
+    if (!local().running) return;
     Lock lock;
-    yield_requested = true;
+    local().yield_requested = true;
     port::reschedule();
 }
 
 bool sleep_for(Tick delay) {
-    if (!running || delay > 0x7fffffffu) return false;
+    if (!local().running || delay > 0x7fffffffu) return false;
     if (!delay) {
         yield();
         return true;
@@ -267,36 +407,36 @@ bool sleep_for(Tick delay) {
     // A suspended context retains its port mask; restore the caller's prior mask
     // after resume (RISC-V MIE or Cortex-M BASEPRI).
     Lock lock;
-    current->wake = scheduler.now + delay;
-    current->state = State::sleeping;
+    local().current->wake = registry().now + delay;
+    local().current->state = State::sleeping;
 #if RTOS_BUDGET_WATCHDOG
-    current->slice_cycles = 0;
+    local().current->slice_cycles = 0;
 #endif
 #if RTOS_HW_SCHED
-    hw_driver.set_wake(current->hw_slot, hw_driver.mtime() + static_cast<uint64_t>(delay) * period);
-    sync_hw_slot(*current);
+    hw_driver.set_wake(local().current->hw_slot, hw_driver.mtime() + static_cast<uint64_t>(delay) * local().period);
+    sync_hw_slot(*local().current);
 #endif
     port::reschedule();
     return true;
 }
 
 bool sleep_until(Tick& next_wake, Tick step_ticks) {
-    if (!running || step_ticks == 0 || step_ticks > 0x7fffffffu) return false;
+    if (!local().running || step_ticks == 0 || step_ticks > 0x7fffffffu) return false;
     Lock lock;
     const Tick target = next_wake + step_ticks;
     next_wake = target;
-    const Tick remaining = static_cast<Tick>(target - scheduler.now);
+    const Tick remaining = static_cast<Tick>(target - registry().now);
     if (remaining == 0 || remaining >= 0x80000000u) {
         return true; // Deadline already due; no drift accumulated.
     }
-    current->wake = target;
-    current->state = State::sleeping;
+    local().current->wake = target;
+    local().current->state = State::sleeping;
 #if RTOS_BUDGET_WATCHDOG
-    current->slice_cycles = 0;
+    local().current->slice_cycles = 0;
 #endif
 #if RTOS_HW_SCHED
-    hw_driver.set_wake(current->hw_slot, hw_driver.mtime() + static_cast<uint64_t>(remaining) * period);
-    sync_hw_slot(*current);
+    hw_driver.set_wake(local().current->hw_slot, hw_driver.mtime() + static_cast<uint64_t>(remaining) * local().period);
+    sync_hw_slot(*local().current);
 #endif
     port::reschedule();
     return true;
@@ -305,7 +445,7 @@ bool sleep_until(Tick& next_wake, Tick step_ticks) {
 #if RTOS_SYNC
 namespace {
 Result notify_locked(Thread& target, uint32_t value, NotifyAction action, bool& should_reschedule) {
-    if (!scheduler.contains(target) || target.state == State::finished || target.state == State::quarantined) {
+    if (!registry().contains(target) || target.state == State::finished || target.state == State::quarantined) {
         return Result::invalid;
     }
     if (action == NotifyAction::set_bits) {
@@ -334,7 +474,7 @@ Result notify(Thread& target, uint32_t value, NotifyAction action) {
     Result r = Result::context;
     {
         Lock lock;
-        if (!running || handling_interrupt || current == &idle_thread) return Result::context;
+        if (!local().running || local().handling_interrupt || local().current == &local().idle_thread) return Result::context;
         r = notify_locked(target, value, action, wake);
     }
     if (wake) port::reschedule();
@@ -343,41 +483,41 @@ Result notify(Thread& target, uint32_t value, NotifyAction action) {
 
 Result notify_from_isr(Thread& target, uint32_t value, NotifyAction action) {
     Lock lock;
-    if (!running || !handling_interrupt) return Result::context;
+    if (!local().running || !local().handling_interrupt) return Result::context;
     bool wake = false;
     const Result r = notify_locked(target, value, action, wake);
-    if (wake) reschedule_pending = true;
+    if (wake) local().reschedule_pending = true;
     return r;
 }
 
 Result wait_notification(uint32_t& received, Tick timeout, uint32_t clear_mask) {
     Lock lock;
-    if (!running || handling_interrupt || !current || current == &idle_thread) return Result::context;
+    if (!local().running || local().handling_interrupt || !local().current || local().current == &local().idle_thread) return Result::context;
     if (timeout > 0x7fffffffu) return Result::invalid;
-    if (current->notify_pending) {
-        received = current->notify_value;
-        current->notify_value &= ~clear_mask;
-        current->notify_pending = false;
+    if (local().current->notify_pending) {
+        received = local().current->notify_value;
+        local().current->notify_value &= ~clear_mask;
+        local().current->notify_pending = false;
         return Result::ok;
     }
     if (timeout == 0) return Result::empty;
-    current->wake = scheduler.now + timeout;
-    current->waiting_notify = true;
-    current->wait.result = Result::busy;
-    current->state = State::blocked;
+    local().current->wake = registry().now + timeout;
+    local().current->waiting_notify = true;
+    local().current->wait.result = Result::busy;
+    local().current->state = State::blocked;
 #if RTOS_BUDGET_WATCHDOG
-    current->slice_cycles = 0;
+    local().current->slice_cycles = 0;
 #endif
 #if RTOS_HW_SCHED
-    hw_driver.set_wake(current->hw_slot, hw_driver.mtime() + static_cast<uint64_t>(timeout) * period);
-    sync_hw_slot(*current);
+    hw_driver.set_wake(local().current->hw_slot, hw_driver.mtime() + static_cast<uint64_t>(timeout) * local().period);
+    sync_hw_slot(*local().current);
 #endif
     port::reschedule();
-    const Result result = current->wait.result;
+    const Result result = local().current->wait.result;
     if (result == Result::ok) {
-        received = current->notify_value;
-        current->notify_value &= ~clear_mask;
-        current->notify_pending = false;
+        received = local().current->notify_value;
+        local().current->notify_value &= ~clear_mask;
+        local().current->notify_pending = false;
     }
     return result;
 }
@@ -385,18 +525,18 @@ Result wait_notification(uint32_t& received, Tick timeout, uint32_t clear_mask) 
 
 Tick ticks() {
     Lock lock;
-    return scheduler.now;
+    return registry().now;
 }
 
 [[noreturn]] void exit() {
     Lock lock;
-    if (!current || current == &idle_thread) stop();
+    if (!local().current || local().current == &local().idle_thread) stop();
 #if RTOS_SYNC
-    Mutex::owner_exit(*current);
+    Mutex::owner_exit(*local().current);
 #endif
-    current->state = State::finished;
+    local().current->state = State::finished;
 #if RTOS_HW_SCHED
-    sync_hw_slot(*current);
+    sync_hw_slot(*local().current);
 #endif
     port::reschedule();
     stop();
@@ -404,7 +544,7 @@ Tick ticks() {
 
 bool set_priority(Thread& t, uint8_t priority) {
     Lock lock;
-    if (!scheduler.contains(t) || t.state == State::finished || t.state == State::quarantined) {
+    if (!registry().contains(t) || t.state == State::finished || t.state == State::quarantined) {
         return false;
     }
     t.priority = priority;
@@ -414,41 +554,45 @@ bool set_priority(Thread& t, uint8_t priority) {
 #if RTOS_HW_SCHED
     sync_hw_slot(t);
 #endif
-    if (running) port::reschedule();
+    if (local().running) port::reschedule();
     return true;
 }
 
 SystemInfo snapshot(ThreadInfo* output, size_t capacity) {
     Lock lock;
     SystemInfo result{};
-    result.ticks = scheduler.now;
-    result.clock_hz = clock_hz;
-    result.timer_period_cycles = period;
-    result.required_threads = scheduler.count + (running ? 1u : 0u);
+    result.ticks = registry().now;
+    result.clock_hz = local().clock_hz;
+    result.timer_period_cycles = local().period;
+    result.required_threads = registry().count + (local().running ? 1u : 0u);
 #if RTOS_METRICS
     result.metrics_enabled = true;
-    if (running) {
+    if (local().running) {
         const auto now = time_now();
         account(now);
-        result.elapsed_cycles = now - boot_time;
+        result.elapsed_cycles = now - local().boot_time;
     }
 #endif
     if (!output) return result;
     for (size_t i = 0; i < result.required_threads && i < capacity; ++i) {
-        auto& t = i < scheduler.count ? *scheduler.threads[i] : idle_thread;
+        auto& t = i < registry().count ? *registry().threads[i] : local().idle_thread;
         auto& row = output[i];
         row.id = &t;
         row.name = t.name;
         row.state = t.state;
         row.priority = t.priority;
         row.effective_priority = detail::Scheduler::priority(t);
-        row.current = (&t == current);
-        row.idle = (&t == &idle_thread);
+#if RTOS_SMP
+        row.current = t.dispatched;
+#else
+        row.current = (&t == local().current);
+#endif
+        row.idle = (&t == &local().idle_thread);
         row.guard_ok = guard_ok(t);
         row.stack_bytes = t.stack_bytes;
 #if RTOS_METRICS
 #if RTOS_HW_SCHED
-        if (&t != &idle_thread) {
+        if (&t != &local().idle_thread) {
             row.runtime_cycles = hw_driver.runtime(t.hw_slot);
             row.dispatches = hw_driver.dispatches(t.hw_slot);
         } else {
@@ -470,13 +614,17 @@ SystemInfo snapshot(ThreadInfo* output, size_t capacity) {
 
 bool stack_usage(const Thread& thread, StackUsage& output, size_t budget_bytes) {
     Lock lock;
-    if (!scheduler.contains(thread) && !(running && &thread == &idle_thread)) return false;
+    if (!registry().contains(thread) && !(local().running && &thread == &local().idle_thread)) return false;
+#if RTOS_SMP
+    // The gate cannot stop writes on a peer's live application stack.
+    if (thread.dispatched && &thread != local().current) return false;
+#endif
     StackUsage result{};
     result.capacity_bytes = thread.stack_bytes;
     result.guard_ok = guard_ok(thread);
 #if RTOS_STACK_WATERMARK
     result.watermark_enabled = true;
-    constexpr size_t guard_words = RTOS_STACK_GUARD ? 1 : 0;
+    constexpr size_t guard_words = RTOS_STACK_GUARD ? 4 : 0;
     const auto* words = reinterpret_cast<const volatile uint32_t*>(thread.stack_begin);
     const auto scan = detail::scan_stack(words + guard_words, thread.stack_bytes / 4 - guard_words, budget_bytes / 4);
     result.inspected_bytes = scan.read_words * 4;
@@ -497,67 +645,96 @@ extern "C" void rtos_arm_stress_tick(const uint32_t* frame, uint64_t elapsed);
 #endif
 
 extern "C" uint32_t* rtos_trap(uint32_t* frame, uint32_t cause) {
+#if RTOS_SMP
+    // Assembly saved the complete frame and moved to a private trap stack.
+    // A synchronous trap can arrive with the scheduler gate already held.
+    acquire();
+    if (local().current) {
+        local().current->suspended_depth = local().depth - 1;
+        local().current->dispatched = false;
+    }
+#endif
     // Called only by context.S after integer state is saved and the port has
     // serialized scheduling interrupts (RISC-V MIE or Cortex-M BASEPRI).
     // Return a selected frame pointer; assembly changes sp after this call unwinds.
 #if RTOS_SYNC
-    handling_interrupt = true;
-    reschedule_pending = false;
+    local().handling_interrupt = true;
+    local().reschedule_pending = false;
 #endif
-    if (current) {
-        if (frame) current->context = frame;
-        if (!guard_ok(*current)) stop();
+    if (local().current) {
+        if (frame) local().current->context = frame;
+        if (!guard_ok(*local().current)) stop();
     }
-    const bool explicit_yield = yield_requested;
-    yield_requested = false;
+    const bool explicit_yield = local().yield_requested;
+    local().yield_requested = false;
     bool rotate = explicit_yield;
 
-    if (rtos::port::is_yield(cause)) {
-        if (current && frame) rtos::port::resume_after_yield(frame);
+    const bool interrupt = !rtos::port::is_yield(cause);
+    if (interrupt) emit(rtos::trace::ev_irq_enter, cause);
+    if (!interrupt) {
+        if (local().current && frame) rtos::port::resume_after_yield(frame);
 #if RTOS_TICKLESS
-        if (tickless_armed) {
+        if (local().tickless_armed) {
             const auto now = time_now();
-            const auto elapsed = rtos::detail::elapsed_ticks(now, deadline, period);
+            const auto elapsed = rtos::detail::elapsed_ticks(now, local().deadline, local().period);
             if (elapsed > 0x7fffffffu) stop();
             if (elapsed > 0) {
-                deadline += elapsed * period;
-                scheduler.advance(static_cast<rtos::Tick>(elapsed));
+                local().deadline += elapsed * local().period;
+                registry().advance(static_cast<rtos::Tick>(elapsed));
             }
-            tickless_armed = false;
+            local().tickless_armed = false;
             arm();
         }
 #endif
+#if RTOS_SMP
+    } else if (rtos::port::is_ipi(cause)) {
+        rtos::port::ack_ipi();
+#endif
     } else if (rtos::port::is_tick(cause)) {
         const auto now = time_now();
-        const auto elapsed = rtos::detail::elapsed_ticks(now, deadline, period);
+        const auto elapsed = rtos::detail::elapsed_ticks(now, local().deadline, local().period);
         // Fail closed if masking exceeded the wrap-safe sleep comparison horizon.
         if (elapsed > 0x7fffffffu) stop();
 #if defined(RTOS_ARM_STRESS_WITNESS) && RTOS_ARM_STRESS_WITNESS
         rtos_arm_stress_tick(frame, elapsed);
 #endif
-        deadline += elapsed * period;
-        scheduler.advance(static_cast<rtos::Tick>(elapsed));
+        local().deadline += elapsed * local().period;
+#if RTOS_SMP
+        // Per-CPU preemption timers share one logical timebase.
+        const auto global_ticks = rtos::detail::elapsed_ticks(now, shared_deadline, local().period);
+        if (global_ticks > 0x7fffffffu) stop();
+        shared_deadline += global_ticks * local().period;
+        if (global_ticks) registry().advance(static_cast<rtos::Tick>(global_ticks));
+#else
+        registry().advance(static_cast<rtos::Tick>(elapsed));
+#endif
 #if RTOS_TICKLESS
-        tickless_armed = false;
+        local().tickless_armed = false;
 #endif
         arm();
         rotate = (RTOS_ROUND_ROBIN != 0);
     } else if (rtos::port::is_external_irq(cause)) {
-        if (!external_irq_handler) stop();
-        external_irq_handler(external_irq_context);
+
 #if RTOS_TICKLESS
-        if (tickless_armed) {
+        if (local().tickless_armed) {
             const auto now = time_now();
-            const auto elapsed = rtos::detail::elapsed_ticks(now, deadline, period);
+            const auto elapsed = rtos::detail::elapsed_ticks(now, local().deadline, local().period);
             if (elapsed > 0x7fffffffu) stop();
             if (elapsed > 0) {
-                deadline += elapsed * period;
-                scheduler.advance(static_cast<rtos::Tick>(elapsed));
+                local().deadline += elapsed * local().period;
+                registry().advance(static_cast<rtos::Tick>(elapsed));
             }
-            tickless_armed = false;
+            local().tickless_armed = false;
             arm();
         }
 #endif
+#ifdef RTOS_NVIC_LINES
+        const unsigned line = cause - 16;
+#else
+        const unsigned line = 0;
+#endif
+        if (line >= irq_count || !local().irq[line].handler) stop();
+        local().irq[line].handler(local().irq[line].context);
         rotate = false;
     } else {
         stop();
@@ -568,21 +745,27 @@ extern "C" uint32_t* rtos_trap(uint32_t* frame, uint32_t cause) {
     account(time_now());
 #endif
 #if RTOS_BUDGET_WATCHDOG
-    check_budget_watchdog(current);
+    check_budget_watchdog(local().current);
 #endif
 
+    if (interrupt) emit(rtos::trace::ev_irq_exit, cause);
     rtos::Thread* next = nullptr;
 #if RTOS_HW_SCHED
     // Reconcile any hardware-expired deadlines or hardware WCET faults first.
     const uint32_t expired = hw_driver.expired_mask();
     if (expired) {
         hw_driver.clear_expired(expired);
-        for (unsigned i = 0; i < scheduler.count; ++i) {
+        for (unsigned i = 0; i < registry().count; ++i) {
             if ((expired & (1u << i)) != 0) {
-                auto& t = *scheduler.threads[i];
+                auto& t = *registry().threads[i];
 #if RTOS_SYNC
                 if (t.state == rtos::State::blocked) {
                     rtos::detail::expire_wait(t, t.wake);
+                    if (t.waiting_notify) {
+                        t.waiting_notify = false;
+                        t.wait.result = rtos::Result::timeout;
+                        t.state = rtos::State::ready;
+                    }
                 }
 #endif
                 if (t.state == rtos::State::sleeping) {
@@ -595,55 +778,96 @@ extern "C" uint32_t* rtos_trap(uint32_t* frame, uint32_t cause) {
     const uint32_t faults = hw_driver.fault_mask();
     if (faults) {
         hw_driver.clear_faults(faults);
-        for (unsigned i = 0; i < scheduler.count; ++i) {
+        for (unsigned i = 0; i < registry().count; ++i) {
             if ((faults & (1u << i)) != 0) {
-                auto& t = *scheduler.threads[i];
+                auto& t = *registry().threads[i];
 #if RTOS_SYNC
+                t.waiting_notify = false;
                 rtos::Mutex::owner_exit(t);
 #endif
+                const bool first_fault = t.state != rtos::State::quarantined;
                 t.state = rtos::State::quarantined;
+                if (first_fault && registry().budget_fault_hook)
+                    registry().budget_fault_hook(t, hw_driver.read(rtos::hw_sched::thread_offset(
+                        t.hw_slot, rtos::hw_sched::kThrSliceUsed)));
                 sync_hw_slot(t);
             }
         }
     }
+    // Reconcile even lower-priority routed wakes before the next IPC operation.
+    const auto ready = hw_driver.ready_mask();
+    for (unsigned i = 0; i < registry().count; ++i)
+        if (ready & (1u << i)) reconcile_ready(*registry().threads[i]);
     hw_driver.commit(rotate);
     const auto hw_status = hw_driver.status();
-    if (hw_status.current_valid && hw_status.current_tid < scheduler.count) {
-        next = scheduler.threads[hw_status.current_tid];
+    if (hw_status.current_valid && hw_status.current_tid < registry().count) {
+        next = registry().threads[hw_status.current_tid];
+        reconcile_ready(*next); // A route may have fired during commit.
+        if (next->state != rtos::State::ready) stop();
     }
 #else
-    next = scheduler.pick(current, rotate);
+    next = registry().pick(local().current, rotate, rtos::cpu_id());
 #endif
-    if (!next) next = &idle_thread;
+    if (!next) next = &local().idle_thread;
     if (!guard_ok(*next)) stop();
 #if RTOS_BUDGET_WATCHDOG
-    if (next != current && current) current->slice_cycles = 0;
+    if (next != local().current && local().current) local().current->slice_cycles = 0;
 #endif
 #if RTOS_METRICS
     ++next->dispatches;
 #endif
-    current = next;
-    rtos::port::configure_protection(current->stack_begin, current->stack_bytes);
-#if RTOS_SYNC
-    reschedule_pending = false;
-    handling_interrupt = false;
+    local().current = next;
+#if RTOS_TRACE
+    emit(rtos::trace::ev_dispatch, static_cast<uint32_t>(registry().index_of(*next)));
 #endif
-    return current->context;
+    rtos::port::configure_protection(local().current->stack_begin, local().current->stack_bytes);
+#if RTOS_SYNC
+    local().reschedule_pending = false;
+    local().handling_interrupt = false;
+#endif
+    auto* resume = local().current->context;
+#if RTOS_SMP
+    // Only release after publishing the incoming reservation. A blocked caller
+    // resumes inside its original critical section, possibly on the other CPU.
+    local().current->dispatched = true;
+    // Compare the remaining ready set with the peer under the same gate.
+    // A null peer is still booting and will select from this registry itself.
+    const unsigned peer = rtos::cpu_id() ^ 1u;
+    auto* remote = cpus[peer].current;
+    if (remote) {
+        const auto* candidate = registry().pick(nullptr, false, peer);
+        if (candidate && (remote == &cpus[peer].idle_thread ||
+            Registry::priority(*candidate) > Registry::priority(*remote)))
+            rtos::port::send_ipi(peer);
+    }
+    local().depth = local().current->suspended_depth + 1;
+    release();
+#endif
+    return resume;
 }
 
+namespace rtos::detail {
+uintptr_t critical_enter() {
+    auto state = port::mask_interrupts();
+    acquire();
+    return state;
+}
+void critical_leave(uintptr_t state) {
+    release();
+    port::restore_interrupts(static_cast<port::InterruptState>(state));
+}
+}
 #if RTOS_SYNC
 namespace rtos::detail {
-CriticalState critical_enter() { return port::mask_interrupts(); }
-void critical_leave(CriticalState state) { port::restore_interrupts(static_cast<port::InterruptState>(state)); }
-Thread* calling_thread() { return running && !handling_interrupt && current != &idle_thread ? current : nullptr; }
-bool interrupt_context() { return handling_interrupt; }
-bool synchronization_running() { return running; }
-Tick synchronization_now() { return scheduler.now; }
+Thread* calling_thread() { return local().running && !local().handling_interrupt && local().current != &local().idle_thread ? local().current : nullptr; }
+bool interrupt_context() { return local().handling_interrupt; }
+bool synchronization_running() { return local().running; }
+Tick synchronization_now() { return registry().now; }
 void park_thread() { port::reschedule(); }
 void schedule_ready() {
-    if (!running) return;
-    if (handling_interrupt) {
-        reschedule_pending = true;
+    if (!local().running) return;
+    if (local().handling_interrupt) {
+        local().reschedule_pending = true;
         return;
     }
     port::reschedule();
@@ -651,8 +875,8 @@ void schedule_ready() {
 #if RTOS_HW_SCHED
 void hw_sync_thread(const Thread& t) {
     if (t.state == State::blocked) {
-        const Tick remaining = static_cast<Tick>(t.wake - scheduler.now);
-        hw_driver.set_wake(t.hw_slot, hw_driver.mtime() + static_cast<uint64_t>(remaining) * period);
+        const Tick remaining = static_cast<Tick>(t.wake - registry().now);
+        hw_driver.set_wake(t.hw_slot, hw_driver.mtime() + static_cast<uint64_t>(remaining) * local().period);
     }
     sync_hw_slot(t);
 }
