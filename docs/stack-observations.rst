@@ -6,7 +6,7 @@ at boot, before the architecture frame is built. It defaults off and adds no
 thread-control fields. This is separate from the constant-work stack sentinel.
 
 Call ``rtos::stack_usage(thread, result, budget_bytes)`` explicitly. The default
-256-byte allowance bounds paint reads; a separate one-word guard check may occur.
+256-byte allowance bounds paint reads; a separate four-word guard check may occur.
 The budget is rounded down to whole words and clipped to the registered extent.
 An unknown thread returns false and preserves the caller's result. The private
 idle identity is available through ``snapshot`` after start.

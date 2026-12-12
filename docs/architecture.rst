@@ -56,10 +56,10 @@ stack pointer restores the pre-trap value. ECALL advances ``mepc`` by four;
 this port emits the standard 32-bit ECALL instruction.
 
 The port owns ``mtvec``, ``mie``, machine-mode ECALL cause 11, and machine timer
-interrupt cause 7. Other traps halt with interrupts disabled. Nested interrupts,
-external interrupt dispatch, floating-point/vector state, TLS, SMP, and user
-mode are not implemented. Do not enable an external interrupt before adding
-and verifying a port-level dispatcher and acknowledgement path.
+interrupt cause 7. Machine external cause 11 requires a registered handler
+which must acknowledge its source. Other traps halt. The RISCue port has
+no nested interrupts, FP/vector state, TLS or user mode. See :doc:`multicore`
+for the separate virt ports, which also own interprocessor interrupts.
 
 Critical sections
 -----------------

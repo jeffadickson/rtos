@@ -1,7 +1,7 @@
 Thread API and error contracts
 ==============================
 
-Public header: ``include/rtos.hpp``. All calls are single-hart thread/main
+Public header: ``include/rtos.hpp``. The catalogue ports use single-hart thread/main
 context operations. None is approved for use from an ISR. Thread fields are
 kernel-owned after registration: application code must not mutate them directly.
 

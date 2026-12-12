@@ -4,8 +4,11 @@ Requirements review and implementation process
 The requirements tracker follows the local BenchForge pattern: stable
 requirement identities, a StrictDoc-format source export, CSV traceability,
 and C# validation. The canonical source here is requirements/catalogue.json.
-This project does not invoke the Python StrictDoc engine. Sphinx and its
-minimal configuration are the documentation-only Python exception.
+The separate requirements/multicore.sdoc contains draft simulation and review
+requirements. Run StrictDoc on the two live documents as in :doc:`multicore`.
+Archived checkpoints contain older copies with the same UID. The tracker
+fingerprints reviewed text with Git LF endings on both Windows and Linux.
+Retained evidence keeps its byte-exact hashes.
 
 Review scope
 ------------

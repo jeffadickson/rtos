@@ -125,26 +125,10 @@ SPI flash/PSRAM drivers depend on the actual bitstream memory map.
 Multiprocessor architecture
 ---------------------------
 
-``RTOS_CPU_COUNT`` and ``RTOS_MULTIPROCESSING`` reserve explicit topology
-configuration. Today only ``1`` and ``up`` are accepted by both the C# tool and
-CMake; requesting AMP/SMP fails rather than running an unsafe shared scheduler.
-
-Future AMP uses independent boot-reserved kernel instances, partitioned memory,
-IRQ/timer ownership and bounded shared-memory mailboxes. It needs separate
-images/boot handoffs and cache/visibility rules. It is the initial recommendation
-for heterogeneous A53/R5 and FPGA processor combinations. R5 lockstep represents
-one logical execution context, not two independently schedulable CPUs.
-
-Future SMP requires per-CPU current/idle threads, scheduler and IRQ stacks,
-affinity, deterministic global-priority policy, scheduler spinlocks, remote
-reschedule IPIs, atomic publication and acquire/release barriers. Local interrupt
-masking is not a cross-CPU lock. Every shared pool needs conservation under
-concurrent ownership, cache-coherent or explicit noncoherent protocols, and
-bounded lock/interrupt latency. Per-CPU metrics must define synchronized time
-and migration accounting. Boot barriers, CPU offline policy, FP/TLS state and
-fault containment require explicit contracts. No heap or dynamic CPU/thread
-creation is introduced by either model. Heterogeneous ISAs use AMP, not one
-shared SMP register-frame scheduler.
+The board catalogue and NexRT.Configure select one CPU per board.
+See :doc:`multicore` for the separate QEMU virt targets, their dual-image
+AMP and migrating SMP contracts, and remaining qualification gaps.
+Heterogeneous processors require separate port builds and a common mailbox ABI.
 
 Port acceptance
 ---------------

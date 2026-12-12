@@ -1,4 +1,4 @@
-RISCue RTOS User Manual
+NexRT User Manual
 =======================
 
 Version 0.2.0. Engineering baseline, 20 October 2026.
@@ -30,6 +30,7 @@ worst-case execution time, or hardware validation.
    source-reference
    configuration
    platforms
+   multicore
    datasheets
    bootloader-spec
    port-bringup

@@ -1,0 +1,69 @@
+[DOCUMENT]
+TITLE: NexRT dual-CPU simulation and service corrections
+UID: NXR-SIM-REVIEW
+
+[REQUIREMENT]
+UID: NXR-SIM-SMP-001
+STATUS: Draft
+TITLE: Two-CPU preemption and migration
+STATEMENT: >>>
+For homogeneous Arm and RISC-V QEMU virt systems NexRT shall dispatch each
+eligible thread on at most one CPU at once, preserve context and lock depth
+across migration, enforce affinity and notify the peer of higher priority work.
+Subset of NXR-109. Implementation in src/kernel.cpp, src/scheduler.hpp and
+ports/multicore. Verification in examples/multicore.cpp, arm-smp and rv-smp.
+Evidence and limitations in docs/multicore.rst.
+<<<
+
+[REQUIREMENT]
+UID: NXR-SIM-AMP-001
+STATUS: Draft
+TITLE: Partitioned boot and message exchange
+STATEMENT: >>>
+Each AMP member shall boot a separate statically linked kernel image with
+private stacks, registry and deadlines. One owner shall initialize shared
+mailbox storage before secondary execution. Ordered messages shall cross
+partitions without general heap allocation.
+Subset of NXR-110. Implementation in ports/multicore and include/rtos_amp.hpp.
+Verification in examples/multicore.cpp, arm-amp, rv-amp and elf_loader_amp.
+Evidence and limitations in docs/multicore.rst.
+<<<
+
+[REQUIREMENT]
+UID: NXR-REV-SYNC-001
+STATUS: Draft
+TITLE: Preserve synchronization grants and effective priority
+STATEMENT: >>>
+A blocked pool or buffer receiver shall receive its grant before becoming
+runnable. Owned ceilings shall participate in every priority recomputation
+without overwriting the base priority. Derived from the external review.
+Implementation in src/mutex.cpp and include/rtos_pool.hpp, rtos_stream.hpp,
+rtos_safe.hpp. Verification in tests/safe_concurrency.cpp, tests/rtos_gaps.cpp
+and tests/tier1_flight.cpp. Evidence in docs/multicore.rst.
+<<<
+
+[REQUIREMENT]
+UID: NXR-REV-TIME-001
+STATUS: Draft
+TITLE: Bounded time and interrupt behavior
+STATEMENT: >>>
+The kernel shall reconcile suppressed ticks before peripheral callbacks.
+Services shall preserve periodic phase, ignore stale sampled ticks inside
+the half-range contract and recompute delayed work eligibility after wakeup.
+Derived from the external review. Implementation in src/kernel.cpp and
+include/rtos_clock.hpp, rtos_watchdog.hpp, rtos_workqueue.hpp and rtos_timers.hpp.
+Verification in tests/rtos_gaps.cpp, tests/tier1_flight.cpp and examples/arm_stress.cpp.
+Evidence and limitations in docs/multicore.rst.
+<<<
+
+[REQUIREMENT]
+UID: NXR-REV-ELF-001
+STATUS: Draft
+TITLE: RV32 PC-relative relocation pairing
+STATEMENT: >>>
+The loader shall reject symbols beyond their section and resolve I and S
+PC-relative low fields against the corresponding high relocation in the same
+RELA table regardless of record order. Derived from NXR-146 and NXR-147.
+Implementation in src/elf_loader.cpp. Verification in tests/elf_loader_amp.cpp
+and tests/parsers_fuzz.cpp. Evidence in docs/multicore.rst.
+<<<

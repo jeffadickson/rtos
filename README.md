@@ -1,9 +1,13 @@
-# RISCue RTOS
+# NexRT
 
-A small C++20 RTOS with static boot allocation, preemptive priorities, optional
+A small ISO C++26 RTOS with static boot allocation, preemptive priorities, optional
 round-robin time slicing, sleep/yield/exit, runtime priority updates, and thread
 snapshots with CPU residency counters. Inline assembly handles CSR operations;
 a small `.S` boundary preserves all registers during preemption.
+
+For two-core simulation, configure a fresh Ninja build with
+`-DRTOS_TARGET_ID=qemu-virt-dual`. See [dual-core setup and verification](docs/multicore.rst)
+for the toolchain, application entry point and current limits.
 
 ## Start small
 
@@ -33,7 +37,7 @@ cmake --preset riscue -DRISCV_TOOLCHAIN_PREFIX=/path/to/riscv64-unknown-elf-
 cmake --build --preset riscue
 ```
 
-CMake 3.22+, Ninja, .NET 10 SDK, and C++20 are required. Custom tooling uses C#
+CMake 3.22+, Ninja, .NET 10 SDK, and ISO C++26 are required. Custom tooling uses C#
 with generated XML documentation (XDoc). Python is confined to the Sphinx
 documentation dependency and its minimal configuration. The `minimal` preset tests
 optional feature removal. The firmware build runs an allocator-symbol audit;
@@ -76,11 +80,12 @@ build/host/native-tools/NexRT.Configure/NexRT.Configure generate . riscue minima
 cmake --preset riscue -C build/config/minimal.cmake
 ```
 
-See [platforms and multiprocessing roadmap](docs/platforms.rst). RISCue is the
-only cross-built firmware port. VORAGO, AMD/Xilinx ARM, MicroBlaze and Tang Nano
+See [platforms and multiprocessing roadmap](docs/platforms.rst). Firmware ports include RISCue RV32IM and MPS2 Cortex-M3.
+[Dual-core QEMU builds](docs/multicore.rst) exercise both AMP and SMP on
+Arm Cortex-A53 and RV32IMA. Optional modules include the RTL scheduler,
+JournalFs, ELF32 loading and Cameo.Embed. VORAGO, AMD/Xilinx ARM, MicroBlaze and Tang Nano
 9K entries are researched planned/provisional profiles; firmware generation
-fails explicitly until each port and BSP exists. AMP/SMP are designed for but
-currently rejected.
+fails explicitly until each port and BSP exists.
 Tang and classic MicroBlaze hardware handoff templates and compiler/BSP work
 packages are in [port bring-up](docs/port-bringup.rst). The native `board-check`
 command validates supplied inputs; it does not turn an incomplete port into
@@ -104,4 +109,4 @@ The logging example uses a counting sink, not a physical UART driver.
 See [the synchronization manual](docs/synchronization.rst) and
 [100 implementation steps](docs/sync-iterations.rst). Host checks and RV32
 cross-links pass; external peripheral interrupts and board qualification remain
-outstanding. These APIs are single-hart, not SMP synchronization.
+outstanding. Single-hart atomic words remain local to their port. See the multicore guide for SMP scope.
