@@ -1,6 +1,6 @@
 /** Two-CPU end-to-end QEMU witness. Success requires real timer wakeups,
  * cross-core progress and (SMP only) migration of a live stack. */
-#include "rtos_amp.hpp"
+#include "rtos_amp_link.hpp"
 #include "rtos_sync.hpp"
 #include "rtos_trace.hpp"
 #include "rtos_thread_pool.hpp"
@@ -9,12 +9,20 @@ namespace {
 constinit rtos::Thread threads[3];
 constinit rtos::Stack<4096> stacks[3];
 
-[[noreturn]] void finish(bool pass) {
+[[noreturn]] void finish(bool pass, unsigned line=__builtin_LINE()) {
 #if defined(__riscv)
     auto* uart = reinterpret_cast<volatile uint8_t*>(0x10000000);
 #else
     auto* uart = reinterpret_cast<volatile uint32_t*>(0x09000000);
 #endif
+    if (!pass) {
+        *uart='0'+rtos::cpu_id();
+        *uart=':';
+        *uart='0'+line/100;
+        *uart='0'+line/10%10;
+        *uart='0'+line%10;
+        *uart=' ';
+    }
     for (auto* p = pass ? "NexRT PASS\n" : "NexRT FAIL\n"; *p; ++p) *uart = *p;
 #if defined(__riscv)
     *reinterpret_cast<volatile uint32_t*>(0x100000) = pass ? 0x5555 : 0x13333;
@@ -136,25 +144,81 @@ void worker(void* arg) {
         finish(__atomic_load_n(&ipis,__ATOMIC_RELAXED) && passes == 900 && migrated && seen == 3 && rtos::ticks() >= 42);
 }
 #else
-// Both ELFs reserve the same page. CPU 0 zeros it before releasing CPU 1.
+// Both images use the same retained layout. The rendezvous marker is
+// test instrumentation, independent of the link's generation protocol.
+using Link = rtos::amp::AmpLink<unsigned,8>;
+using Status = Link::Result;
 struct SharedPage {
-    rtos::amp::AmpChannel<unsigned, 8> request, reply;
+    Link link;
+    uint32_t queued{};
 };
 [[gnu::section(".mailbox")]] constinit SharedPage page;
+extern "C" [[noreturn]] void amp_warm_restart();
+
+void retry(rtos::Tick start) {
+    if (rtos::ticks()-start>=500 || !rtos::sleep_for(1)) finish(false);
+}
+
+// A successful local rendezvous can precede the other consumer's drain.
+// Retry only backpressure, never replay an ambiguous publication.
+void post(const Link::Session& session, unsigned value, rtos::Tick start) {
+    Status result;
+    while ((result=page.link.send(session,value))==Status::full) retry(start);
+    if (result!=Status::ok) finish(false);
+}
+
 void worker(void*) {
+    const auto cpu=rtos::cpu_id();
+    Link::Session session;
+    if (page.link.begin(cpu,session)!=Status::ok) finish(false);
 #if RTOS_THREAD_POOL
     exercise_pool();
 #endif
-    const auto cpu = rtos::cpu_id();
-    for (unsigned i = 1; i <= 32; ++i) {
-        unsigned message;
-        if (!cpu && !page.request.send(i)) finish(false);
-        while (!(cpu ? page.request : page.reply).receive(message)) rtos::sleep_for(1);
-        if (message != (cpu ? i : i+100)) finish(false);
-        if (cpu && !page.reply.send(message+100)) finish(false);
+    unsigned stale=0;
+    for (;;) {
+        const auto start=rtos::ticks();
+        for (;;) {
+            uint32_t dropped;
+            const auto result=page.link.connect(session,dropped);
+            stale+=dropped;
+            if (result==Status::ok) break;
+            if (result!=Status::waiting && result!=Status::changed) finish(false);
+            retry(start);
+        }
+        const unsigned mine=session.generation(), peer=session.peer_generation();
+        if (mine==2 && peer==2) break;
+        // First reboot CPU 1, then CPU 0. Both rings must be full at
+        // each restart, even when the peer joins several ticks later.
+        const unsigned primary=cpu ? peer : mine;
+        const unsigned secondary=cpu ? mine : peer;
+        if (primary!=1 || secondary>2) finish(false);
+        const bool reboot=cpu==(secondary==1 ? 1u : 0u);
+        if (reboot) {
+            while (__atomic_load_n(&page.queued,__ATOMIC_ACQUIRE)!=secondary) retry(start);
+        }
+        for (unsigned i=0;i<8;++i)
+            post(session,0xf000u+i,start);
+        if (page.link.send(session,99)!=Status::full) finish(false);
+        if (reboot) amp_warm_restart();
+        __atomic_store_n(&page.queued,secondary,__ATOMIC_RELEASE);
+        while (page.link.status(session)==Status::ok) retry(start);
+        unsigned untouched=123;
+        if (page.link.receive(session,untouched)!=Status::changed || untouched!=123)
+            finish(false);
+    }
+    // CPU 0 rebooted last, losing its earlier private discard count.
+    if (stale!=(cpu ? 16u : 8u)) finish(false);
+    for (unsigned i=1;i<=32;++i) {
+        const auto start=rtos::ticks();
+        unsigned message{};
+        if (!cpu) post(session,i,start);
+        Status result;
+        while ((result=page.link.receive(session,message))==Status::empty) retry(start);
+        if (result!=Status::ok || message!=(cpu ? i : i+100)) finish(false);
+        if (cpu) post(session,message+100,start);
         rtos::sleep_for(1);
     }
-    if (!cpu) finish(rtos::ticks() >= 32);
+    if (!cpu) finish(rtos::ticks()>=32);
 }
 #endif
 }

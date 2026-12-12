@@ -116,6 +116,8 @@ target_compile_definitions(trap_review_test PRIVATE RTOS_TRACE=1 RTOS_STACK_WATE
 rtos_host_test(rtos_gaps_test NAME rtos_gaps SYNC SOURCES tests/rtos_gaps.cpp LIBRARIES rtos_sync_model)
 rtos_host_test(tier1_flight_test NAME tier1_flight SYNC SOURCES tests/tier1_flight.cpp LIBRARIES rtos_sync_model)
 rtos_host_test(tier2_monitor_test NAME tier2_monitor SOURCES tests/tier2_monitor.cpp src/monitor.cpp LIBRARIES rtos_options)
+find_package(Threads REQUIRED)
+rtos_host_test(amp_restart_test NAME amp_restart SOURCES tests/amp_restart.cpp LIBRARIES Threads::Threads)
 rtos_host_test(elf_loader_amp_test NAME elf_loader_amp SOURCES tests/elf_loader_amp.cpp src/elf_loader.cpp LIBRARIES rtos_options)
 rtos_host_test(storage_test NAME storage SOURCES tests/storage.cpp src/storage.cpp LIBRARIES rtos_options)
 rtos_host_test(storage_fuzz_test NAME storage_fuzz SOURCES tests/storage_fuzz.cpp src/storage.cpp LIBRARIES rtos_options)

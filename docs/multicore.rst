@@ -57,8 +57,9 @@ image is bounded to 8 MiB. CPU 0 clears the 4096-byte mailbox reservation's
 used extent before releasing CPU 1. Use zero-initialized, ABI-identical
 storage in ``.mailbox`` and one single-producer/single-consumer AmpChannel
 per direction. Never share private pointers or kernel IPC between images.
-Empty mailboxes are checked once per tick. Hardware isolation, independent
-reset generations and bounded peer startup remain open under NXR-110.
+Empty mailboxes are checked once per tick. The privileged example uses AmpLink
+for cooperative warm boots. Hardware isolation of AMP images, independent
+physical resets and bounded cold startup remain open under NXR-110.
 
 SMP uses one image. CPU 0 creates threads, optionally sets boot affinity
 via ``set_affinity(thread, mask)`` with 1, 2 or 3 and calls start.
@@ -325,3 +326,84 @@ LF SHA-256 of the tested source files
    05cd1982a2938bed5dac041d3311a5f67d0323fc2d3ce8bfd05039b62d744474  include/rtos_amp.hpp
    8e638e8935b160421a510e8ef642161f94dbeb083416aa4177bc2a1ef7995394  src/kernel.cpp
    5eafbccab17f8c0804138366aa1a43f99eea9bb65d8ecb10b0bc9fb704dfc2f5  examples/isolated_dual.cpp
+
+Cooperative AMP restart (NXR-SIM-AMP-003, draft)
+------------------------------------------------
+
+Use the opt-in ``rtos::amp::AmpLink<T, Capacity>`` in
+``rtos_amp_link.hpp`` when a live peer can outlast a software image.
+It reuses the two AmpChannel rings, adding sender and receiver generations
+because valid queue lengths alone cannot identify stale data. This changes
+the wire layout. Rebuild both images together with identical pointer-free
+payload layouts. The example with eight 32-bit payloads per direction
+and one test marker reserves 416 bytes of the 4096-byte page.
+
+* Clear the link only on coordinated cold boot. Keep the page coherent
+  and intact across local boots. Stop the previous local executor first.
+  Serialize all operations per endpoint and keep Session in private RAM.
+* Call begin once per boot with endpoint 0 or 1. Retry connect on waiting
+  or changed with a deadline. Count discards on each call. Only the
+  consumer advances its tail. The first current packet stays queued.
+* Retry full or empty with a deadline. A peer can acknowledge a new
+  generation before it drains the old ring. In the ThreadPool stress run
+  this ordering initially failed on both architectures. The example now
+  sleeps one tick per retry with a 500-tick budget per phase or exchange.
+  The host regression forces the early sender to see full before retry.
+* On changed, reconnect and reconcile outstanding application work.
+  Publication does not guarantee delivery. Use application acknowledgements
+  where needed. Stop on corrupt or exhausted and coordinate recovery.
+  UINT32_MAX is terminal until both endpoints cold boot.
+
+The privileged stock AMP example fills both rings, restarts CPU 1, fills
+both again, then restarts CPU 0. The assembly entry masks interrupts,
+rebuilds private zero-initialized state and re-enters multicore_main.
+The survivor retains its kernel and session, detects the generation change
+and reconnects. After both restarts the pair checks 32 fresh exchanges.
+In a disposable copy, appending ``volatile unsigned initialized_probe=1;``
+to examples/multicore.cpp caused all four AMP links to fail the .data
+assertion as required. The RV release flag is separate from .data.
+
+This assumes trusted cooperative callers and a running local tick.
+The deadline does not cover a stopped clock. No watchdog, peripheral or
+DMA recovery, power loss, noncoherent RAM, protected image restart,
+SMP core restart or physical board reset was exercised.
+
+Verification on base a527c05
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+WSL Ubuntu 24.04, Clang 19.1.1 and QEMU 8.2.2. Repeat the dual commands
+above with three separate build directories, using default settings,
+``-DRTOS_THREAD_POOL=ON -DRTOS_NOTIFY_SLOTS=4`` and
+``-DRTOS_USER_MODE=ON -DRTOS_CXX_STANDARD=20`` respectively.
+All used C++20. Each passed 100 repetitions of four cases, 1200/1200
+total. Only the 400 privileged AMP runs exercised warm boots. All 18
+ELFs passed the static audit above. Firmware line and branch coverage
+were unmeasured.
+
+The host commands above passed 55/55. The restart fixture passed another
+100 repetitions. Each runs 10000 randomized reset rounds (MT19937 seed
+0x52455354), two concurrent endpoints with 20000 iterations each, and
+negative cases including a corrupted head. Four independent temporary
+mutations were caught by assertions. In connect remove each generation
+comparison in turn, in begin change the exhaustion test to strict greater
+than, and in send declare full one slot early. ASan and UBSan passed.
+LLVM coverage for rtos_amp_link.hpp in the fixture was 74/74 lines and
+57/58 branches. Thread interleavings vary between runs.
+
+.. code-block:: bash
+
+   test -d "$out/host" && test -d tests || exit 1
+   LLVM_PROFILE_FILE="$out/%m.profraw" ctest --test-dir "$out/host" -R '^amp_restart$' --repeat until-fail:100
+   LLVM_PROFILE_FILE="$out/amp.profraw" "$out/host/amp_restart_test"
+   llvm-profdata-19 merge -sparse "$out/amp.profraw" -o "$out/amp.prof"
+   llvm-cov-19 report "$out/host/amp_restart_test" -instr-profile="$out/amp.prof"
+   clang++-19 -std=c++20 -Wall -Wextra -Werror -Iinclude -pthread -O1 -fsanitize=address,undefined tests/amp_restart.cpp -o "$out/linkasan"
+   "$out/linkasan"
+
+LF SHA-256
+
+.. code-block:: text
+
+   04a59d9b6701f8812fe5b5d6c4f958adaefbb1402fb17bf1936d2ea4619b6aa8  include/rtos_amp_link.hpp
+   75cb1adce331260e446d2cbb2e6c5764a308d5afcf3794b2029e01ad26dc7745  tests/amp_restart.cpp
+   0d71c5d1a0f12a4ec620fbbee3674a8ffb634eaea84c3fa19715a9d1bd7d22b5  examples/multicore.cpp

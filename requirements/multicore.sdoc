@@ -101,3 +101,18 @@ ports/riscue/pmp.hpp, ports/multicore/mmu.hpp, ports/arm-mps2/rtos_port.hpp,
 examples/protection.cpp and examples/isolated_dual.cpp.
 Verification evidence in docs/multicore.rst.
 <<<
+
+[REQUIREMENT]
+UID: NXR-SIM-AMP-003
+STATUS: Draft
+TITLE: Independent cooperative AMP warm restart
+STATEMENT: >>>
+Inferred from NXR-110. On coherent dual QEMU targets either privileged
+AMP example image shall restart its private software without clearing
+shared queues or restarting the peer. Both endpoints shall reject stale
+sessions and retire old packets before delivering fresh traffic. A full
+queue shall report backpressure. Generation exhaustion shall prevent reuse.
+See include/rtos_amp_link.hpp, examples/multicore.cpp, ports/multicore/
+(arm.S, rv.S, link.ld and CMakeLists.txt), tests/amp_restart.cpp and
+docs/multicore.rst for verification evidence and assumptions.
+<<<

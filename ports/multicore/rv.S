@@ -1,11 +1,21 @@
 /* QEMU virt -bios none starts both harts. The ELF loader initializes
- * .data (including the release flag) before either hart leaves reset. */
-.section .data
+ * the release flag before either hart leaves reset. */
+.section .boot_release,"aw"
 .balign 4
 release_flag: .word 0
 .section .text.boot,"ax"
 .global _start
 _start:
+#if RTOS_AMP_WARM_BOOT
+ li t3,0
+ j 5f
+/* QEMU AMP software restart only. Keep the release flag and shared
+ * mailbox intact. The caller abandons its stack and all local tasks. */
+.global amp_warm_restart
+amp_warm_restart:
+ li t3,1
+#endif
+5:
  csrci mstatus,8
  csrw mie,zero
  csrr a0,mhartid
@@ -25,6 +35,9 @@ _start:
  addi t0,t0,4
  j 1b
 2:
+#if RTOS_AMP_WARM_BOOT
+ bnez t3,run
+#endif
 #if !SECONDARY
 #if !RTOS_SMP
  la t0,_mail_begin

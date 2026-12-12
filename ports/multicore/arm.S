@@ -2,6 +2,19 @@
 .section .text.boot,"ax"
 .global _start
 _start:
+#if RTOS_AMP_WARM_BOOT
+ mov x4,#0
+ b 5f
+/* Stop this CPU's timer and abandon private state. Never restart the
+ * live peer or clear the shared mailbox on a local software restart. */
+.global amp_warm_restart
+amp_warm_restart:
+ msr daifset,#15
+ msr cntp_ctl_el0,xzr
+ isb
+ mov x4,#1
+#endif
+5:
  msr daifset,#15
  ldr x0, =_bss_start
  ldr x1, =_bss_end
@@ -10,6 +23,10 @@ _start:
  str xzr,[x0],#8
  b 1b
 2:
+#if RTOS_AMP_WARM_BOOT
+ dsb sy
+ cbnz x4,secondary
+#endif
 #if !RTOS_SMP && !SECONDARY
  ldr x0, =_mail_begin
  ldr x1, =_mail_end

@@ -61,6 +61,10 @@ foreach(arch IN ITEMS arm rv)
     if(NOT RTOS_MULTIPROCESSING STREQUAL "both" AND NOT RTOS_MULTIPROCESSING STREQUAL mode)
       continue()
     endif()
+    set(warm_boot 0)
+    if(mode STREQUAL amp AND app STREQUAL "${root}/examples/multicore.cpp" AND NOT RTOS_USER_MODE)
+      set(warm_boot 1)
+    endif()
     set(name ${arch}-${mode})
     set(sources ${arch}.S ${root}/src/kernel.cpp ${root}/src/memory.cpp
         ${root}/src/sync.cpp ${root}/src/mutex.cpp ${app} ${extra})
@@ -84,7 +88,7 @@ foreach(arch IN ITEMS arm rv)
         -fno-exceptions -fno-rtti -fno-unwind-tables -fno-asynchronous-unwind-tables
         -Wall -Wextra -Werror -std=c++${RTOS_CXX_STANDARD} -DRTOS_THREAD_POOL=$<BOOL:${RTOS_THREAD_POOL}> -DRTOS_NOTIFY_SLOTS=${RTOS_NOTIFY_SLOTS} -DRTOS_TRACE=1 -DRTOS_SYNC=1 -DRTOS_CPU_COUNT=2
         -DRTOS_USER_MODE=$<BOOL:${RTOS_USER_MODE}> -DRTOS_HW_PROTECT=$<BOOL:${RTOS_USER_MODE}>
-        -DSECONDARY=$<STREQUAL:${image},secondary>
+        -DSECONDARY=$<STREQUAL:${image},secondary> -DRTOS_AMP_WARM_BOOT=${warm_boot}
         -DRTOS_SMP=$<STREQUAL:${mode},smp> -DRTOS_AMP=$<STREQUAL:${mode},amp>
         -I. -I${root}/include -I${root}/src ${sources}
         -Wl,--defsym=image_base=${origin},--defsym=peer_base=${peer},--defsym=mail_base=${mail},-T,link.ld -o ${CMAKE_CURRENT_BINARY_DIR}/${name}.elf
