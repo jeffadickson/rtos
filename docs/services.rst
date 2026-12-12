@@ -784,6 +784,107 @@ return to execution. This test covers pre-entry delay only. The
 simulator, probe and host load all affect the schedule. No hardware
 or worst-case latency claim follows.
 
+From timer expiry to a resumed sleeper, 2026-12-12
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+At ff40133 repeat the four batch orders from the extended SMP
+comparison twice, with unchanged images and separate Linux-local
+logs. The two unpinned cases and restricted assisted case each
+passed 32/32. The restricted default passed 4/32. The other 28
+reported deadlines. The eight input hashes verified. This is a
+simulation investigation of NXR-SIM-SMP-003 and NXR-SERVICE-009.
+Both remain draft. No workload deadline was relaxed.
+
+**Following the task.** A disposable SMP-only probe follows completed
+kernel sleep_for(1) calls by thread pointer, including switches across
+CPUs. Sample at registration, after the shared clock advances the
+sleeper to ready, at selection, just before releasing the scheduler
+gate and immediately after the synchronous reschedule instruction
+returns in the caller. The last read is inside sleep_for, before
+restoring the previous IRQ mask. It excludes subsequent application
+work. The origin is the later of registration and the next shared
+deadline, so time already lost before registration is excluded.
+Direct user-mode sleeps and unfinished sleeps are outside this sample.
+
+Run one cycle of the four batch orders. All 256 CPU and sleeper
+records passed time ordering, count and sum checks. A, B and C each
+passed 16/16 while D missed 16/16. The first column counts completed
+sleeps delayed by at least 10 ms. Pool only those delays after
+converting both timer frequencies to milliseconds. The shares below
+are for the time before ready, ready to selection, selection to the
+gate release path and finally return to the resumed sleeper.
+
+=====  =============  =======  =========  ========  ========
+Case   Late/all       Ready    Selection  Release   Return
+=====  =============  =======  =========  ========  ========
+A      63/24168       48.39%   50.97%     0.55%     0.08%
+B      128/28603      32.47%   67.09%     0.18%     0.26%
+C      35/27627       18.29%   80.64%     1.02%     0.05%
+D      154/3441       22.98%   76.86%     0.11%     0.05%
+=====  =============  =======  =========  ========  ========
+
+In D round one on privileged ARM, the longest completed wake took
+204.524 ms. CPU 1 spent 202.066 ms between the observed ready state
+and selection. The selected task resumed about 14 microseconds later.
+Across timer traps in D, 12359 of 15762 reached the end of scheduling
+at least 10 ms late. Of accumulated late time, 47.03% preceded C++
+entry, 51.64% was between entry and gate acquisition, 1.23% between
+acquisition and selection and 0.10% after selection up to the final
+sample before release. Timer and sleeper intervals can overlap.
+Single-thread TCG controls with icount shifts 3, 4 and 5 on CPU 10
+passed 12/12 assisted and 9/12 default.
+
+**Clock experiment.** One-tick sleeps sometimes registered when
+shared_deadline was already due (2722 of 3441 completions in D).
+Try reconciling the shared clock in a rescheduling IPI while the
+handler already owns the gate, retaining the local timer interrupt.
+Use a volatile toggle with the same clock read in both builds.
+The eight pairs of flat images differed by one byte each. For four
+rounds on CPUs 4 through 7 run default then assisted, alternating
+toggle order by round. Both default configurations missed 16/16,
+although the enabled case advanced the clock in 1457 IPIs for
+10707 logical ticks. Both assisted configurations passed 16/16.
+This experiment did not justify a production clock change.
+
+**Why a ready thread waited.** Use a separate copy of the stage probe
+to count eligible decisions between ready and selection without
+calling pick a second time. Compare effective priorities only when the
+thread could run on the selecting CPU. A preliminary classification
+omitted priority 5 and was excluded. After adding the recycling worker,
+all 93321 completed sleeps reconciled by base priority across the four
+cases. A, B and C passed 16/16 each. D passed 0/16.
+
+In D, 303 client waits from ready to selection took at least 10 ms
+(147 at priority 2 and 156 at priority 3). Every one included a
+selection of higher-priority work. No eligible decision passed over
+a ready client for an equal or lower priority. In round four on
+protected RV32, CPU 1 made its first eligible choice after 0.125 ms,
+selected higher-priority work 16 times and selected the client after
+414.829 ms. This is consistent with fixed priority scheduling. By
+contrast only four of the 166 priority-4 service waits of at least
+10 ms included an intervening eligible choice. For 155 of those
+166 waits the other CPU had published readiness.
+
+**Priority experiment.** From clean protected images change only the
+workload, using a volatile byte to select original client priorities
+3 and 2 or priority 4 for both clients. Keep service priorities at 4.
+All four flat binary pairs differed at exactly one byte. In four
+rounds run one guest per architecture together on CPU pair 4,5,
+default then assisted, alternating priority setting order per round.
+At each setting default passed 0/8 and assisted 8/8. In serialized
+controls on CPU 10 at shifts 3 through 5, default passed 5/6 with
+original priorities and 4/6 with equal priorities. Assisted passed
+6/6 at both settings. Keep the original priorities.
+
+These are distinct samples, with other host jobs and some concurrent
+builds. Probes perturb timing and do not measure hardware latency.
+The evidence separates two effects. Clients repeatedly lose to
+higher-priority work, while many service threads wait for their
+first eligible decision. Neither clock reconciliation on IPI nor
+equalizing client priorities repaired the overload failure. To
+investigate the latter delay, follow remote ready publication through
+IPI delivery and the destination CPU's next opportunity to schedule.
+
 Protocol reuse trial
 ~~~~~~~~~~~~~~~~~~~~
 
