@@ -29,6 +29,7 @@ void Mutex::priority_changed(Thread& start) {
         uint8_t effective = t->priority;
         unsigned held = 0;
         for (auto* m = t->owned_mutexes; m && held < RTOS_MAX_HELD_MUTEXES; m = m->next_owned_, ++held) {
+            if (m->ceiling_ > effective) effective = m->ceiling_;
             if (auto* waiter = m->waiters_.best()) {
                 if (waiter->effective_priority > effective) effective = waiter->effective_priority;
             }
@@ -51,11 +52,13 @@ Result Mutex::lock(Tick timeout) {
     auto* self = detail::calling_thread();
     if (!self || self->state != State::ready) return Result::context;
     if (timeout > MaxWait) return Result::invalid;
+    if (ceiling_ && self->priority > ceiling_) return Result::invalid;
     if (faulted_) return Result::owner_dead;
     if (owner_ == self) return Result::deadlock;
     if (self->held_mutexes >= RTOS_MAX_HELD_MUTEXES) return Result::overflow;
     if (!owner_) {
         attach(*self);
+        priority_changed(*self);
         return Result::ok;
     }
     if (!timeout) return Result::busy;

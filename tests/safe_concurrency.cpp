@@ -52,15 +52,23 @@ int main() {
     assert(inner_lock.snapshot().owner == nullptr);
 
     // 2. CeilingResource (IPCP): raises effective_priority to ceiling (5) inside access(),
-    //    restores base priority (2) on exit.
+    //    preserves the new base priority (3) on exit.
     uint8_t observed_prio = 0;
+    const unsigned before = model::reschedules;
     const auto rc = ipcp_bus.access(10, [&](uint32_t& v) {
+        // Recompute while holding an unrelated mutex, then change base priority.
+        Mutex nested;
+        assert(nested.lock() == Result::ok);
+        worker.priority = 3;
+        Mutex::priority_changed(worker);
+        assert(nested.unlock() == Result::ok);
         observed_prio = worker.effective_priority;
         v = 42u;
     });
     assert(rc == Result::ok);
     assert(observed_prio == 5);
-    assert(worker.effective_priority == 2);
+    assert(worker.priority == 3 && worker.effective_priority == 3);
+    assert(model::reschedules == before + 1);
     assert(ipcp_bus.snapshot().owner == nullptr);
 
     // Caller with base priority > ceiling (8 > 5) must be rejected fail-closed.

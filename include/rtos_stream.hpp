@@ -27,6 +27,8 @@ class StreamBuffer {
     size_t used_{};
     size_t high_water_{};
     uint32_t drops_{};
+    // Suspended caller owns the descriptor until completion or timeout.
+    struct Read { uint8_t* dst; size_t capacity; size_t& length; };
     detail::WaitQueue readers_;
 
     size_t write_locked(const uint8_t* src, size_t len, detail::Critical& lock) {
@@ -39,7 +41,11 @@ class StreamBuffer {
         if (used_ > high_water_) high_water_ = used_;
         if (n < len && drops_ != UINT32_MAX) ++drops_;
         if (n > 0) {
-            if (auto* t = readers_.best()) {
+            while (used_) {
+                auto* t = readers_.best();
+                if (!t) break;
+                auto& request = *static_cast<Read*>(t->wait.data);
+                request.length = read_locked(request.dst, request.capacity);
                 readers_.complete(*t, Result::ok);
                 lock.changed();
             }
@@ -94,9 +100,8 @@ public:
         if (capacity == 0) return Result::ok;
         if (used_ == 0) {
             if (timeout == 0) return Result::empty;
-            const auto r = readers_.wait(timeout);
-            if (r != Result::ok) return r;
-            if (used_ == 0) return Result::empty;
+            Read request{static_cast<uint8_t*>(output), capacity, read_bytes};
+            return readers_.wait(timeout, &request);
         }
         read_bytes = read_locked(static_cast<uint8_t*>(output), capacity);
         return read_bytes > 0 ? Result::ok : Result::empty;
@@ -130,6 +135,8 @@ class MessageBuffer {
     size_t used_{};
     size_t high_water_{};
     uint32_t drops_{};
+    // Suspended caller owns the descriptor until completion or timeout.
+    struct Read { uint8_t* dst; size_t capacity; size_t& length; };
     detail::WaitQueue readers_;
 
     void push_byte(uint8_t b) {
@@ -154,9 +161,12 @@ class MessageBuffer {
         push_byte(static_cast<uint8_t>((length >> 8) & 0xFFu));
         for (size_t i = 0; i < length; ++i) push_byte(payload[i]);
         if (used_ > high_water_) high_water_ = used_;
-        if (auto* t = readers_.best()) {
-            readers_.complete(*t, Result::ok);
+        while (auto* t = readers_.best()) {
+            auto& request = *static_cast<Read*>(t->wait.data);
+            const Result result = receive_locked(request.dst, request.capacity, request.length);
+            readers_.complete(*t, result);
             lock.changed();
+            if (result == Result::ok) break; // Overflow leaves data for the next reader.
         }
         return Result::ok;
     }
@@ -200,8 +210,8 @@ public:
         if (timeout > MaxWait) return Result::invalid;
         if (used_ < 2u) {
             if (timeout == 0) return Result::empty;
-            const auto r = readers_.wait(timeout);
-            if (r != Result::ok) return r;
+            Read request{static_cast<uint8_t*>(output), capacity, out_length};
+            return readers_.wait(timeout, &request);
         }
         return receive_locked(static_cast<uint8_t*>(output), capacity, out_length);
     }

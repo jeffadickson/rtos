@@ -139,7 +139,7 @@ template<class T, uint8_t CeilingPriority>
 class CeilingResource {
     static_assert(CeilingPriority > 0u,
                   cpp26::format_range_error("CeilingResource::CeilingPriority", CeilingPriority, 1u, 255u));
-    Mutex mutex_{};
+    Mutex mutex_{CeilingPriority};
     T value_{};
 
 public:
@@ -155,32 +155,9 @@ public:
      */
     template<class Fn>
     Result access(Tick timeout, Fn&& fn) {
-        uint8_t saved_base = 0;
-        Thread* self = nullptr;
-        {
-            ::rtos::detail::Critical _;
-            self = ::rtos::detail::calling_thread();
-            if (!self) return Result::context;
-            if (self->priority > CeilingPriority) return Result::invalid;
-            saved_base = self->priority;
-        }
         LockGuard guard(mutex_, timeout);
         if (!guard.owns_lock()) return guard.result();
-        {
-            ::rtos::detail::Critical _;
-            if (self->effective_priority < CeilingPriority) {
-                self->effective_priority = CeilingPriority;
-#if RTOS_HW_SCHED
-                ::rtos::detail::hw_sync_thread(*self);
-#endif
-            }
-        }
         fn(value_);
-        {
-            ::rtos::detail::Critical _;
-            self->priority = saved_base;
-            Mutex::priority_changed(*self);
-        }
         return Result::ok;
     }
 

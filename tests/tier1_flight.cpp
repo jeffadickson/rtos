@@ -163,6 +163,9 @@ void test_fixed_pool() {
         model::depth = 0;
         model::isr = true;
         assert(test_pool.release_from_isr(isr_release_target) == Result::ok);
+        assert(test_pool.snapshot().alloc_failures == 2u);
+        void* stolen = nullptr;
+        assert(test_pool.try_allocate_from_isr(stolen) == Result::empty);
         model::isr = false;
         model::depth = saved;
     };
@@ -221,10 +224,11 @@ void test_workqueue_and_barrier() {
     assert(model::scheduler.add(worker_c));
 
     uint32_t v1 = 10, v2 = 25, v3 = 100;
+    model::scheduler.now = 100;
     assert(workq.submit(nullptr, nullptr) == Result::invalid);
-    assert(workq.submit_delayed(work_add, &v1, 0x80000000u, 100u) == Result::invalid);
+    assert(workq.submit_delayed(work_add, &v1, 0x80000000u) == Result::invalid);
     assert(workq.submit(work_add, &v1) == Result::ok);
-    assert(workq.submit_delayed(work_add, &v2, 50u, 100u) == Result::ok);
+    assert(workq.submit_delayed(work_add, &v2, 50u) == Result::ok);
 
     // Submit from ISR.
     model::isr = true;
@@ -238,14 +242,17 @@ void test_workqueue_and_barrier() {
     assert(workq.snapshot().drops == 1u);
 
     // Immediate & ISR items run at tick 110; delayed item stays pending until tick 150.
-    assert(workq.poll_one(110u, NoWait) == Result::ok);
-    assert(workq.poll_one(110u, NoWait) == Result::ok);
-    assert(workq.poll_one(110u, NoWait) == Result::ok);
-    assert(workq.poll_one(110u, NoWait) == Result::empty);
+    assert(workq.run_one(NoWait) == Result::ok);
+    assert(workq.run_one(NoWait) == Result::ok);
+    assert(workq.run_one(NoWait) == Result::ok);
+    assert(workq.run_one(NoWait) == Result::empty);
     assert(work_sum == 115u);
 
     // Delayed item executes at tick 150.
-    assert(workq.poll_one(150u, NoWait) == Result::ok);
+    model::scheduler.now = 110;
+    model::on_park = [] { model::scheduler.advance(40); };
+    assert(workq.poll_one(0u, 60u) == Result::ok);
+    model::on_park = nullptr;
     assert(work_sum == 140u);
     assert(workq.snapshot().executed == 4u);
     assert(workq.snapshot().high_water == 4u);
@@ -260,7 +267,7 @@ void test_workqueue_and_barrier() {
         model::isr = false;
         model::depth = saved;
     };
-    assert(workq.poll_one(160u, 20u) == Result::ok);
+    assert(workq.run_one(20u) == Result::ok);
     assert(work_sum == 200u);
     model::on_park = nullptr;
 
@@ -271,9 +278,9 @@ void test_workqueue_and_barrier() {
         model::scheduler.advance(25u);
         model::depth = saved;
     };
-    assert(workq.poll_one(170u, 5u) == Result::timeout);
+    assert(workq.run_one(5u) == Result::timeout);
     model::on_park = nullptr;
-    assert(workq.poll_one(170u, MaxWait + 1u) == Result::invalid);
+    assert(workq.run_one(MaxWait + 1u) == Result::invalid);
 
     // Test Barrier<3> timeout rollback: timed-out waiter cleanly decrements waiting_count().
     model::on_park = []() {
@@ -353,6 +360,10 @@ void test_epoch_clock() {
     assert(sub_clk.slew_ppb() == 500000);
 
     // Verify 32-bit tick rollover preserves monotonicity!
+    assert(clk.initialize(32768));
+    assert(clk.monotonic_ns(32768) == 1000000000ull);
+    assert(clk.monotonic_ns(32767) == 1000000000ull);
+    assert(clk.initialize(1000));
     const uint64_t pre_wrap = clk.monotonic_ns(0xFFFFFFF0u);
     const uint64_t post_wrap = clk.monotonic_ns(0x00000010u);
     assert(post_wrap > pre_wrap);

@@ -1,4 +1,5 @@
 #pragma once
+#include "rtos/detail/service_lock.hpp"
 /** @file rtos_watchdog.hpp
  * @brief Cooperative hardware watchdog supervisor with CRC-32C persistent crash record.
  *
@@ -82,6 +83,7 @@ public:
     Supervisor& operator=(const Supervisor&) RTOS_DELETE("Supervisor owns hardware watchdog bindings");
 
     bool initialize(PetCallback pet_hw_wdt, void* context, CrashRecord* retained_record) {
+        ::rtos::detail::ServiceLock lock;
         if (!pet_hw_wdt || !retained_record) return false;
         pet_ = pet_hw_wdt;
         pet_context_ = context;
@@ -92,6 +94,7 @@ public:
     }
 
     bool register_task(size_t& task_id, Tick max_interval, Tick now) {
+        ::rtos::detail::ServiceLock lock;
         if (max_interval == 0 || max_interval > 0x7fffffffu) return false;
         for (size_t i = 0; i < MaxTasks; ++i) {
             if (!tasks_[i].active) {
@@ -104,8 +107,10 @@ public:
     }
 
     bool checkin(size_t task_id, Tick now) {
+        ::rtos::detail::ServiceLock lock;
         if (task_id >= MaxTasks || !tasks_[task_id].active) return false;
-        tasks_[task_id].last_checkin = now;
+        if (Tick(now - tasks_[task_id].last_checkin) < 0x80000000u)
+            tasks_[task_id].last_checkin = now;
         return true;
     }
 
@@ -113,11 +118,12 @@ public:
      * On timeout, withholds pet, writes a CRC-32C CrashRecord, and returns false.
      */
     bool evaluate(Tick now) {
+        ::rtos::detail::ServiceLock lock;
         if (!pet_ || !retained_ || tripped_) return false;
         for (size_t i = 0; i < MaxTasks; ++i) {
             if (!tasks_[i].active) continue;
             const Tick elapsed = static_cast<Tick>(now - tasks_[i].last_checkin);
-            if (elapsed > tasks_[i].max_interval) {
+            if (elapsed < 0x80000000u && elapsed > tasks_[i].max_interval) {
                 tripped_ = true;
                 stalled_id_ = i;
                 retained_->fault_code = 1u;
@@ -132,8 +138,14 @@ public:
         return true;
     }
 
-    bool tripped() const { return tripped_; }
-    size_t stalled_task() const { return stalled_id_; }
+    bool tripped() const {
+        ::rtos::detail::ServiceLock lock;
+        return tripped_;
+    }
+    size_t stalled_task() const {
+        ::rtos::detail::ServiceLock lock;
+        return stalled_id_;
+    }
 };
 
 } // namespace rtos::watchdog

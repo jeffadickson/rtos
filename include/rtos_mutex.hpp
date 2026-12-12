@@ -12,12 +12,13 @@ class Mutex {
     Thread* owner_{};
     Mutex* next_owned_{};
     bool faulted_{};
+    uint8_t ceiling_{}; // Zero keeps pure inheritance.
     void attach(Thread&);
     void detach();
     static void changed(void*);
     void abandon(Thread&);
 public:
-    constexpr Mutex(){waiters_.observer=this;waiters_.on_change=&changed;}
+    constexpr Mutex(uint8_t ceiling = 0) : ceiling_(ceiling) {waiters_.observer=this;waiters_.on_change=&changed;}
     Mutex(const Mutex&)=delete;
     Mutex& operator=(const Mutex&)=delete;
     /// Acquire ownership; priority is donated through a bounded acyclic wait chain.

@@ -109,6 +109,20 @@ public static class Program
             "storage_test", "^storage$",
             "Silently ignore uncorrectable 2-bit NAND read errors"),
 
+        // --- Scheduler and service invariants ---
+        new("CEILING_DROP", "services", "src/mutex.cpp",
+            "if (m->ceiling_ > effective)", "if (false)",
+            "safe_concurrency_test", "^safe_concurrency$", "Lose ceiling on recomputation"),
+        new("TIMER_DRIFT", "services", "include/rtos_timers.hpp",
+            "s.deadline += (late / s.period + 1u) * s.period;", "s.deadline = now + s.period;",
+            "rtos_gaps_test", "^rtos_gaps$", "Re-anchor late periodic timer"),
+        new("WATCHDOG_STALE", "services", "include/rtos_watchdog.hpp",
+            "elapsed < 0x80000000u && elapsed >", "elapsed >",
+            "rtos_gaps_test", "^rtos_gaps$", "Allow stale sample to trip watchdog"),
+        new("EPOCH_TRUNCATE", "services", "include/rtos_clock.hpp",
+            "ticks / hz_ * 1000000000ull + ticks % hz_ * 1000000000ull / hz_",
+            "ticks * (1000000000ull / hz_)", "tier1_flight_test", "^tier1_flight$",
+            "Truncate fractional nanoseconds per tick"),
         // --- ELF32 Loader (src/elf_loader.cpp) ---
         new("ELF_ICACHE_GUARD", "elf", "src/elf_loader.cpp",
             "if (!config.sync_icache) {",
@@ -208,6 +222,10 @@ public static class Program
     /// <returns><c>true</c> if the target anchor matched uniquely; otherwise <c>false</c>.</returns>
     public static bool TryApplyMutant(string sourceText, MutantSpec spec, out string mutatedText)
     {
+        // Anchors are authored with LF. Retain checkout line endings in mutants.
+        if (sourceText.Contains("\r\n", StringComparison.Ordinal))
+            spec = spec with { Target = spec.Target.ReplaceLineEndings("\r\n"),
+                               Replacement = spec.Replacement.ReplaceLineEndings("\r\n") };
         int first = sourceText.IndexOf(spec.Target, StringComparison.Ordinal);
         if (first < 0)
         {
@@ -262,7 +280,7 @@ public static class Program
         Console.Error.WriteLine("Usage:");
         Console.Error.WriteLine("  NexRT.Mutate self-test");
         Console.Error.WriteLine("  NexRT.Mutate check <repo-root>");
-        Console.Error.WriteLine("  NexRT.Mutate run <repo-root> <build-dir> [--suite all|storage|elf|script|monitor|rtl] [--timeout-sec 20]");
+        Console.Error.WriteLine("  NexRT.Mutate run <repo-root> <build-dir> [--suite all|storage|services|elf|script|monitor|rtl] [--timeout-sec 20]");
     }
 
     private static int RunSelfTest()

@@ -449,6 +449,8 @@ template<class E>
 template<class T, class E>
 class Expected {
     static_assert(!is_same_v<remove_cv_t<T>, void>);
+    // Defaulted union copies start the source's active member lifetime.
+    static_assert(__is_trivially_copyable(T) && __is_trivially_copyable(E));
     union Storage {
         T val;
         E err;
@@ -457,7 +459,7 @@ class Expected {
         constexpr Storage(T&& v) noexcept : val(cpp26::move(v)) {}
         constexpr Storage(const Unexpected<E>& u) noexcept : err(u.value) {}
         constexpr Storage(Unexpected<E>&& u) noexcept : err(cpp26::move(u.value)) {}
-        constexpr ~Storage() noexcept {}
+        constexpr ~Storage() noexcept = default;
     } storage_;
     bool has_val_{false};
 
@@ -471,18 +473,8 @@ public:
     constexpr Expected(const Unexpected<E>& u) noexcept : storage_(u), has_val_(false) {}
     constexpr Expected(Unexpected<E>&& u) noexcept : storage_(cpp26::move(u)), has_val_(false) {}
 
-    constexpr Expected(const Expected& other) noexcept : has_val_(other.has_val_) {
-        if (has_val_) storage_.val = other.storage_.val;
-        else storage_.err = other.storage_.err;
-    }
-
-    constexpr Expected& operator=(const Expected& other) noexcept {
-        if (this == &other) return *this;
-        has_val_ = other.has_val_;
-        if (has_val_) storage_.val = other.storage_.val;
-        else storage_.err = other.storage_.err;
-        return *this;
-    }
+    constexpr Expected(const Expected&) noexcept = default;
+    constexpr Expected& operator=(const Expected&) noexcept = default;
 
     [[nodiscard]] constexpr bool has_value() const noexcept { return has_val_; }
     [[nodiscard]] constexpr explicit operator bool() const noexcept { return has_val_; }

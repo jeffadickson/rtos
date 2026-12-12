@@ -32,7 +32,6 @@ class WorkQueue {
     static_assert(MaxItems >= 1uz && MaxItems <= 128uz,
                   cpp26::format_range_error("WorkQueue::MaxItems", MaxItems, 1uz, 128uz));
     WorkItem items_[MaxItems]{};
-    bool occupied_[MaxItems]{};
     size_t count_{};
     size_t high_water_{};
     uint32_t executed_{};
@@ -41,18 +40,15 @@ class WorkQueue {
 
     Result enqueue_locked(const WorkItem& item, detail::Critical& lock) {
         if (!item.handler) return Result::invalid;
-        for (size_t i = 0uz; i < MaxItems; ++i) {
-            if (!occupied_[i]) {
-                items_[i] = item;
-                occupied_[i] = true;
-                ++count_;
-                if (count_ > high_water_) high_water_ = count_;
-                if (auto* t = workers_.best()) {
-                    workers_.complete(*t, Result::ok);
-                    lock.changed();
-                }
-                return Result::ok;
+        if (count_ < MaxItems) {
+            items_[count_++] = item;
+            if (count_ > high_water_) high_water_ = count_;
+            // Wake one worker to reconsider the earliest deadline.
+            if (auto* t = workers_.best()) {
+                workers_.complete(*t, Result::ok);
+                lock.changed();
             }
+            return Result::ok;
         }
         cpp26::sat_inc(drops_);
         return Result::full;
@@ -69,11 +65,16 @@ public:
         return enqueue_locked({handler, context, 0u, false}, lock);
     }
 
-    Result submit_delayed(WorkHandler handler, void* context, Tick delay_ticks, Tick now) {
+    Result submit_delayed(WorkHandler handler, void* context, Tick delay_ticks) {
         if (delay_ticks > 0x7fffffffu) return Result::invalid;
         detail::Critical lock;
         if (!detail::calling_thread()) return Result::context;
-        return enqueue_locked({handler, context, now + delay_ticks, delay_ticks > 0u}, lock);
+        return enqueue_locked({handler, context, detail::synchronization_now() + delay_ticks, delay_ticks > 0u}, lock);
+    }
+
+    /// Source compatibility: caller timestamps cannot override the locked kernel tick.
+    Result submit_delayed(WorkHandler handler, void* context, Tick delay, Tick) {
+        return submit_delayed(handler, context, delay);
     }
 
     /// FreeRTOS xTimerPendFunctionCallFromISR / Zephyr k_work_submit equivalent (non-blocking).
@@ -83,37 +84,39 @@ public:
         return enqueue_locked({handler, context, 0u, false}, lock);
     }
 
-    /// Pop and execute at most one ready work item at logical tick `now`.
-    Result poll_one(Tick now, Tick timeout = NoWait) {
+    /// Select the oldest eligible item. A new submission may shorten the sleep.
+    Result poll_one(Tick, Tick timeout = NoWait) { return run_one(timeout); }
+
+    /// Sample the scheduler tick under the same lock used to enroll a waiter.
+    Result run_one(Tick timeout = NoWait) {
         WorkItem next{};
-        bool found = false;
         {
             detail::Critical lock;
             if (!detail::calling_thread()) return Result::context;
             if (timeout > MaxWait) return Result::invalid;
-
-            auto find_ready = [&]() -> bool {
-                for (size_t i = 0; i < MaxItems; ++i) {
-                    if (!occupied_[i]) continue;
-                    if (!items_[i].delayed || static_cast<Tick>(now - items_[i].ready_tick) < 0x80000000u) {
-                        next = items_[i];
-                        occupied_[i] = false;
-                        --count_;
-                        return true;
-                    }
+            const Tick start = detail::synchronization_now();
+            for (;;) {
+                const Tick now = detail::synchronization_now();
+                const Tick elapsed = now - start;
+                Tick delay = elapsed < timeout ? timeout - elapsed : 0;
+                size_t i = 0;
+                for (; i < count_; ++i) {
+                    const Tick until = items_[i].ready_tick - now;
+                    if (!items_[i].delayed || !until || until > MaxWait) break;
+                    if (until < delay) delay = until;
                 }
-                return false;
-            };
-
-            found = find_ready();
-            if (!found) {
-                if (timeout == 0u) return Result::empty;
-                const Result w = workers_.wait(timeout);
-                if (w != Result::ok) return w;
-                found = find_ready();
+                if (i < count_) {
+                    next = items_[i];
+                    // Compact to preserve FIFO even under continual resubmission.
+                    for (++i; i < count_; ++i) items_[i-1] = items_[i];
+                    --count_;
+                    break;
+                }
+                if (!delay) return timeout ? Result::timeout : Result::empty;
+                const Result result = workers_.wait(delay);
+                if (result != Result::ok && result != Result::timeout) return result;
             }
         }
-        if (!found) return Result::empty;
         // Execute handler outside the scheduler lock!
         next.handler(next.context);
         {

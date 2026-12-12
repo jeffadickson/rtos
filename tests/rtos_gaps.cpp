@@ -36,12 +36,15 @@ static void isr_send_stream() {
     size_t iw = 0;
     assert(stream.try_send_from_isr("ISR!", 4, iw) == Result::ok);
     assert(iw == 4);
+    char stolen[4];
+    assert(stream.try_receive_from_isr(stolen, 4, iw) == Result::empty);
     model::isr = false;
 }
 
 static void isr_send_msg() {
     model::isr = true;
     assert(msgbuf.try_send_from_isr("FRAME_WRAP_OK!", 14) == Result::ok);
+    assert(msgbuf.snapshot().used == 0);
     model::isr = false;
 }
 
@@ -161,6 +164,8 @@ void test_timers() {
     assert(timers.active(h_per));
     assert(timers.next_delay(static_cast<Tick>(t0 + 12)) == 3u);
 
+    assert(timers.tick(t0 + 28) == 1);
+    assert(timers.next_delay(t0 + 28) == 2);
     assert(timers.stop(h_per));
     assert(timers.next_delay(static_cast<Tick>(t0 + 12)) == 0u);
 }
@@ -178,12 +183,14 @@ void test_watchdog_and_crash_record() {
 
     // Both tasks healthy at t=140
     assert(sup.checkin(t0, 130));
+    assert(sup.evaluate(129)); // supervisor sampled before concurrent check-in
+    assert(sup.checkin(t0, 120)); // stale report cannot roll back progress
     assert(sup.evaluate(140));
-    assert(hw_pets == 1u && !sup.tripped() && !retained.valid());
+    assert(hw_pets == 2u && !sup.tripped() && !retained.valid());
 
     // Task 0 misses deadline at t=181 (elapsed 51 > 50)
     assert(!sup.evaluate(181));
-    assert(hw_pets == 1u); // Hardware watchdog NOT petted!
+    assert(hw_pets == 2u); // Hardware watchdog NOT petted!
     assert(sup.tripped() && sup.stalled_task() == t0);
     assert(retained.valid());
     assert(retained.fault_code == 1u);

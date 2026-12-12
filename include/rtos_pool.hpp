@@ -82,11 +82,14 @@ class FixedPool {
             cpp26::sat_inc(invalid_frees_);
             return Result::invalid; // Reject double-free fail-closed!
         }
-        in_use_[idx] = false;
-        free_stack_[free_count_++] = static_cast<uint16_t>(idx);
         if (auto* t = waiters_.best()) {
+            // Retain allocation across handoff so an ISR cannot steal the grant.
+            *static_cast<void**>(t->wait.data) = ptr;
             waiters_.complete(*t, Result::ok);
             lock.changed();
+        } else {
+            in_use_[idx] = false;
+            free_stack_[free_count_++] = static_cast<uint16_t>(idx);
         }
         return Result::ok;
     }
@@ -102,18 +105,13 @@ public:
         detail::Critical _;
         if (!detail::calling_thread()) return Result::context;
         if (timeout > MaxWait) return Result::invalid;
-        if (void* p = pop_locked()) {
-            out_block = p;
-            return Result::ok;
+        if (!free_count_ && timeout) {
+            const Result result = waiters_.wait(timeout, &out_block);
+            if (result != Result::ok) cpp26::sat_inc(alloc_failures_);
+            return result;
         }
-        if (timeout == 0u) return Result::empty;
-        const Result w = waiters_.wait(timeout);
-        if (w != Result::ok) return w;
-        if (void* p = pop_locked()) {
-            out_block = p;
-            return Result::ok;
-        }
-        return Result::empty;
+        out_block = pop_locked();
+        return out_block ? Result::ok : Result::empty;
     }
 
     /// C++26 monadic allocation returning a strongly-typed static-extent Span<uint8_t, BlockBytes>.
