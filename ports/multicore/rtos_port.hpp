@@ -5,14 +5,44 @@
 #include "../riscue/rtos_port.hpp"
 namespace rtos::port {
 inline bool is_ipi(uint32_t cause) { return cause == 0x80000003u; }
+#if RTOS_SMP && RTOS_SMP_PARK
+// MSIP carries both wakeups and scheduler requests. Only the gate owner
+// accesses this shadow, including when acknowledging a reschedule trap.
+inline constinit bool reschedule_pending[2]{};
+#endif
 inline void send_ipi(unsigned cpu) {
+#if RTOS_SMP && RTOS_SMP_PARK
+    reschedule_pending[cpu] = true;
+#endif
     asm volatile("fence rw,ow" ::: "memory");
     reinterpret_cast<volatile uint32_t*>(0x02000000)[cpu] = 1;
 }
 inline void ack_ipi() {
+#if RTOS_SMP && RTOS_SMP_PARK
+    reschedule_pending[cpu_id()] = false;
+#endif
     reinterpret_cast<volatile uint32_t*>(0x02000000)[cpu_id()] = 0;
     asm volatile("fence ow,rw" ::: "memory");
 }
+#if RTOS_SMP && RTOS_SMP_PARK
+struct GateBell {
+    static unsigned prepare() {
+        // MIE stays masked. A due timer must not keep waking a waiting hart.
+        unsigned saved;
+        asm volatile("csrrwi %0,mie,8" : "=r"(saved) :: "memory");
+        return saved;
+    }
+    static void wait() { asm volatile("wfi" ::: "memory"); }
+    static void signal() {
+        reinterpret_cast<volatile uint32_t*>(0x02000000)[cpu_id() ^ 1u] = 1;
+        asm volatile("fence ow,rw" ::: "memory");
+    }
+    static void finish(unsigned saved) {
+        if (!reschedule_pending[cpu_id()]) ack_ipi();
+        asm volatile("csrw mie,%0" :: "r"(saved) : "memory");
+    }
+};
+#endif
 }
 #else
 #include <stdint.h>
@@ -52,6 +82,14 @@ inline void install_vector() {
     // GICv2 distributor and banked CPU interface. PPI 30 is CNTP.
     if (!cpu_id()) reg(0x08000000) = 1;
     reg(0x08000100) = 1u << 30;
+#if RTOS_SMP && RTOS_SMP_PARK
+    // SGI 2 must be able to wake WFI even inside an active SGI 1 or timer
+    // handler. Set the two scheduler sources below its priority.
+    auto* priority = reinterpret_cast<volatile uint8_t*>(0x08000400);
+    priority[1] = 0x80;
+    priority[30] = 0x80;
+    priority[2] = 0;
+#endif
     reg(0x08010004) = 255;
     reg(0x08010000) = 1;
     asm volatile("dsb sy\nisb" ::: "memory");
@@ -63,6 +101,27 @@ inline void send_ipi(unsigned cpu) {
 }
 inline bool is_ipi(uint32_t cause) { return cause == 1; }
 inline void ack_ipi() {}
+#if RTOS_SMP && RTOS_SMP_PARK
+struct GateBell {
+    static unsigned prepare() {
+        const unsigned saved = reg(0x08010004);
+        reg(0x08010004) = 0x40;
+        asm volatile("dsb sy\nisb" ::: "memory");
+        return saved;
+    }
+    static void wait() { asm volatile("wfi" ::: "memory"); }
+    static void signal() {
+        reg(0x08000f00) = (1u << (16 + (cpu_id() ^ 1u))) | 2u;
+        asm volatile("dsb sy" ::: "memory");
+    }
+    static void finish(unsigned saved) {
+        // Clear only SGI 2 (GICD_CPENDSGIR0), preserving reschedule SGI 1.
+        reg(0x08000f10) = 0xffu << 16;
+        reg(0x08010004) = saved;
+        asm volatile("dsb sy\nisb" ::: "memory");
+    }
+};
+#endif
 inline void enable_timer() {
     asm volatile("msr cntp_ctl_el0,%0\nisb" :: "r"(1ul) : "memory");
 }

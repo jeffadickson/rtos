@@ -453,3 +453,136 @@ rtos_amp_link.hpp reached 74/74 lines and 58/58 branches in amp_restart,
 sync.cpp 82/166 and 34/116 in ipc_random, and scheduler.hpp 62/124 and
 51/66 in smp_selection. Firmware coverage was unmeasured. No new mutation
 campaign ran during this stress-only pass.
+
+Interrupt-assisted handoff experiment
+----------------------------------------
+
+NXR-SIM-SMP-003 is a draft for the two coherent QEMU virt CPUs only.
+The 69-minute service test had 39 deadline misses in 6696 SMP boots,
+including 24 RV32 and 15 AArch64. All 6696 AMP boots passed. See
+:doc:`services` for the original logs, workload and clock controls.
+A waiting vCPU can consume its execution window while the CPU holding
+the gate is descheduled. There is no evidence here that changing file
+or packet handling would resolve this scheduling problem.
+
+The default remains the FIFO spin gate. Configure RTOS_SMP_PARK=ON to
+try the interrupt-assisted gate in the SMP images only. Keep the 7000
+guest ticks and ten-second CTest timeout. A passing functional replay
+does not establish a worst-case bound. Never use this protocol with
+more than two participants, unmasked local IRQs, CPU removal, a shared
+external interrupt source or an independent reset of the lock owner.
+
+**Protocol.** The existing depth counter keeps nested entries local.
+The outer entry reserves a ticket with an acquire-release operation
+to order successive reservations even across wrap. The serving word
+has a 31-bit ticket and one parked bit. After 32 short probes the
+only possible waiter marks the serving word with a strong compare
+and exchange. If release wins, the failed operation acquires the
+published ticket. Otherwise the owner must assert a level interrupt
+before publishing the next ticket. The waiting CPU rechecks ownership
+after every wake. It clears the wake source after acquiring ownership.
+The peer might already have requeued, so both ownership comparisons
+ignore the parked bit. Only the ticket grants access.
+
+RV32 temporarily enables only MSIE in mie during the wait. Global
+interrupts stay masked. A gate-protected flag preserves a real MSIP
+reschedule until the trap acknowledges it. AArch64 reserves GICv2
+SGI 2 above SGI 1 and timer PPI 30. It temporarily lowers the priority
+mask, clears only the SGI 2 source byte and restores the mask. This
+allows a wait inside an active timer handler. IRQ masking and normal
+reschedule delivery resume under the existing port rules. Hardware
+ordering and peripheral behavior outside these models are unverified.
+
+**Replay.** Start in the NexRT root with the Clang 19.1.1 and QEMU
+8.2.2 environment above. The contention cases run a serialized TCG
+engine with icount shifts 3, 4 and 5. Keep this test option off for
+ordinary builds. Without the experimental gate the three known
+deadline failures are expected to fail CTest visibly.
+
+.. code-block:: bash
+
+   test -d ports/multicore && test -d examples || exit 1
+   out=$(mktemp -d) || exit 1
+   test -d "$out" || exit 1
+   for gate in OFF ON; do
+     for user in OFF ON; do
+       b="$out/$gate-$user"
+       cmake -S . -B "$b" -G Ninja -DRTOS_TARGET_ID=qemu-virt-dual \
+         -DRTOS_CPU_COUNT=2 -DRTOS_IO_STRESS=ON -DRTOS_USER_MODE="$user" \
+         -DRTOS_THREAD_POOL=ON -DRTOS_NOTIFY_SLOTS=4 \
+         -DRTOS_SMP_PARK="$gate" -DRTOS_SMP_CONTENTION_TESTS=ON || exit 1
+       test -d "$b" || exit 1
+       cmake --build "$b" -j2 || exit 1
+       ctest --test-dir "$b" -j2 -V
+       ctest --test-dir "$b" -R icount -j1 -V --repeat until-fail:5
+     done
+   done
+
+**Evidence, 2026-12-12.** Baseline 299e210. The first implementation
+could hang if a peer requeued immediately. QEMU showed next ticket
+0x2a and serving 0x80000028 with CPU 0 waiting for 0x28. Ignoring the
+waiter bit in the ownership tests fixed that prototype race.
+The host regression forces this sequence over the wrap boundary.
+The 57 host tests passed. The new test includes 100000 critical
+sections with MT19937 seeds 0x53a000 and 0x53a001. Host scheduling
+remains nondeterministic. Changes removing the waiter mask, interrupt
+assertion, cleanup or registration each triggered an assertion.
+
+.. code-block:: bash
+
+   test -d "$out" && test -d src && test -d tests || exit 1
+   clang++-19 -std=c++20 -O2 -pthread -Wall -Wextra -Werror -Isrc \
+     -fprofile-instr-generate -fcoverage-mapping tests/dual_gate.cpp -o "$out/unit"
+   LLVM_PROFILE_FILE="$out/unit.raw" timeout 20 "$out/unit"
+   llvm-profdata-19 merge -sparse "$out/unit.raw" -o "$out/unit.prof"
+   llvm-cov-19 report "$out/unit" -instr-profile="$out/unit.prof"
+
+LLVM coverage of src/dual_gate.hpp was 22/22 lines and 10/10 branches.
+Interrupt controller operations and target kernel paths have no target
+line or branch measurement. All 24 service image ELF audits passed.
+The eight AMP flat binaries were unchanged across the two gate settings.
+The four default SMP binaries matched the 69-minute campaign byte for byte.
+
+The normal plus serialized screening sweep passed 17/20 by default
+and 20/20 with interrupt assistance. Both RV32 shift-5 tests and
+protected ARM shift 4 missed the deadline on the default path.
+Using the translation-block trace procedure in :doc:`services`,
+privileged RV32 shift 5 went from 72963150 block entries before
+failure to 2506014 before success. Shift 4 passed in both cases
+with 49945533 and 2271474 entries respectively. These are different
+execution paths and block sizes. No speedup factor follows from them.
+
+The serialized repeat run passed 60/60 with the new gate. The default
+passed 45/48 attempted cases because CTest stopped repeating each of
+the three failing configurations on its first miss. Three malformed
+configurations were rejected (AMP-only parking, contention without I/O
+and AMP-only contention). The separate stock multicore and isolation
+examples passed 8/8 with parking enabled and contention tests disabled.
+
+For a wall-clock comparison, alternate gate order each round for
+20 rounds. For each gate setting run the OFF and ON user builds
+concurrently with ``ctest --test-dir "$b" -E icount -j2 --output-on-failure``.
+Each gate passed 160/160 boots. Mean CTest elapsed seconds per boot
+across 40 samples per row were as follows, with other jobs on the host.
+
+==============  ===========  ===========
+Target          Spin         Assisted
+==============  ===========  ===========
+AArch64 SMP     0.938        2.026
+RV32 SMP        1.300        3.265
+AArch64 AMP     1.793        1.725
+RV32 AMP        2.221        2.398
+==============  ===========  ===========
+
+The assisted path was slower for both SMP workloads. Identical AMP
+images also show variation. Keep the default gate for ordinary runs.
+This shorter sample cannot establish a change in rare failure rates.
+
+**Remaining risk.** With both virtual CPUs pinned to one host CPU
+and no icount, all four single-thread TCG runs passed with the new
+gate. All four multi-thread TCG runs still missed the deadline
+(ticks 7009 through 7370). The previous default failed all eight.
+The host workload differed between those controls. The new gate
+does not guarantee progress within seven seconds on an overcommitted
+host. Keep SMP timing open. This experiment does not repeat the
+original 69-minute duration.

@@ -117,6 +117,11 @@ rtos_host_test(rtos_gaps_test NAME rtos_gaps SYNC SOURCES tests/rtos_gaps.cpp LI
 rtos_host_test(tier1_flight_test NAME tier1_flight SYNC SOURCES tests/tier1_flight.cpp LIBRARIES rtos_sync_model)
 rtos_host_test(tier2_monitor_test NAME tier2_monitor SOURCES tests/tier2_monitor.cpp src/monitor.cpp LIBRARIES rtos_options)
 find_package(Threads REQUIRED)
+if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+  # Exercise the same freestanding atomic builtins as both virt ports.
+  rtos_host_test(dual_gate_test NAME dual_gate SOURCES tests/dual_gate.cpp LIBRARIES Threads::Threads)
+  set_tests_properties(dual_gate PROPERTIES TIMEOUT 20)
+endif()
 if(RTOS_ETHERNET)
   rtos_host_test(io_services_test NAME io_services SOURCES tests/io_services.cpp src/storage.cpp
                  LIBRARIES rtos_ethernet Threads::Threads)

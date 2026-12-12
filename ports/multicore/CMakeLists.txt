@@ -35,6 +35,14 @@ if(NOT RTOS_NOTIFY_SLOTS MATCHES "^[1-4]$")
 endif()
 set(app "" CACHE FILEPATH "Optional application defining multicore_main")
 option(RTOS_IO_STRESS "Run combined JournalFs and Ethernet services on simulated devices" OFF)
+option(RTOS_SMP_CONTENTION_TESTS "Replay SMP I/O with serialized vCPUs and three timer phases" OFF)
+option(RTOS_SMP_PARK "Experimental two-CPU interrupt-assisted ticket handoff" OFF)
+if(RTOS_SMP_PARK AND RTOS_MULTIPROCESSING STREQUAL "amp")
+  message(FATAL_ERROR "Interrupt-assisted handoff requires SMP")
+endif()
+if(RTOS_SMP_CONTENTION_TESTS AND (NOT RTOS_IO_STRESS OR RTOS_MULTIPROCESSING STREQUAL "amp"))
+  message(FATAL_ERROR "Contention tests require SMP and RTOS_IO_STRESS")
+endif()
 if(RTOS_IO_STRESS)
   if(app)
     message(FATAL_ERROR "RTOS_IO_STRESS supplies its own application")
@@ -105,6 +113,7 @@ foreach(arch IN ITEMS arm rv)
         -DRTOS_USER_IO=$<AND:$<BOOL:${RTOS_IO_STRESS}>,$<BOOL:${RTOS_USER_MODE}>>
         -DSECONDARY=$<STREQUAL:${image},secondary> -DRTOS_AMP_WARM_BOOT=${warm_boot}
         -DRTOS_SMP=$<STREQUAL:${mode},smp> -DRTOS_AMP=$<STREQUAL:${mode},amp>
+        -DRTOS_SMP_PARK=$<AND:$<BOOL:${RTOS_SMP_PARK}>,$<STREQUAL:${mode},smp>>
         -I. -I${root}/include -I${root}/src ${sources}
         -Wl,--defsym=image_base=${origin},--defsym=peer_base=${peer},--defsym=mail_base=${mail},-T,link.ld -o ${CMAKE_CURRENT_BINARY_DIR}/${name}.elf
       COMMAND ${OBJCOPY} -O binary ${CMAKE_CURRENT_BINARY_DIR}/${name}.elf ${CMAKE_CURRENT_BINARY_DIR}/${name}.bin
@@ -117,5 +126,17 @@ foreach(arch IN ITEMS arm rv)
       -kernel ${name}.$<IF:$<STREQUAL:${arch},arm>,bin,elf>)
     set_tests_properties(${name} PROPERTIES TIMEOUT 10 PASS_REGULAR_EXPRESSION "NexRT PASS"
         FAIL_REGULAR_EXPRESSION "NexRT FAIL")
+    # Exercise contention independently of how many host CPUs are available.
+    # The firmware and its 7000-tick limit are identical to the normal test.
+    if(RTOS_SMP_CONTENTION_TESTS AND mode STREQUAL smp)
+      foreach(shift IN ITEMS 3 4 5)
+        set(replay "${name}-icount-${shift}")
+        add_test(NAME ${replay} COMMAND ${qemu} -smp 2 -nic none -display none -monitor none
+          -serial stdio -accel tcg,thread=single -icount shift=${shift},align=off,sleep=off
+          -kernel ${name}.$<IF:$<STREQUAL:${arch},arm>,bin,elf>)
+        set_tests_properties(${replay} PROPERTIES TIMEOUT 10 PASS_REGULAR_EXPRESSION "NexRT PASS"
+          FAIL_REGULAR_EXPRESSION "NexRT FAIL")
+      endforeach()
+    endif()
   endforeach()
 endforeach()

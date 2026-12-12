@@ -1,5 +1,8 @@
 #include "scheduler.hpp"
 #include "rtos_port.hpp"
+#if RTOS_SMP && RTOS_SMP_PARK
+#include "dual_gate.hpp"
+#endif
 #if RTOS_MT3
 #include "mt3.hpp"
 #endif
@@ -81,16 +84,28 @@ unsigned protection_ready;
 #endif
 uint64_t shared_deadline;
 // FIFO ticket order prevents repeated reacquisition from starving a peer.
+#if RTOS_SMP_PARK
+constinit rtos::detail::DualGate<rtos::port::GateBell> gate;
+#else
 unsigned next_ticket, serving;
+#endif
 // IRQs are masked before entry. Nesting belongs to the executing context.
 void acquire() {
     if (local().depth++ == 0) {
+#if RTOS_SMP_PARK
+        gate.enter();
+#else
         const unsigned ticket = __atomic_fetch_add(&next_ticket, 1u, __ATOMIC_RELAXED);
         while (__atomic_load_n(&serving, __ATOMIC_ACQUIRE) != ticket) {}
+#endif
     }
 }
 void release() {
+#if RTOS_SMP_PARK
+    if (--local().depth == 0) gate.leave();
+#else
     if (--local().depth == 0) (void)__atomic_fetch_add(&serving, 1u, __ATOMIC_RELEASE);
+#endif
 }
 #else
 void acquire() {}

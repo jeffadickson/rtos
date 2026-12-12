@@ -80,6 +80,21 @@ Verification evidence in docs/multicore.rst.
 <<<
 
 [REQUIREMENT]
+UID: NXR-SIM-SMP-003
+STATUS: Draft
+TITLE: Interrupt-assisted handoff for the two-CPU simulator
+STATEMENT: >>>
+Inferred from NXR-SIM-SMP-001 and NXR-SERVICE-009. An optional gate on
+the two-CPU virt targets shall keep FIFO ownership, preserve legitimate
+reschedule requests and avoid missing a release during wait registration.
+It shall allow an immediate requeue and ticket wrap, and keep local IRQs
+masked through handoff. It shall leave default and AMP builds unchanged.
+Implementation in src/dual_gate.hpp, src/kernel.cpp and ports/multicore.
+Verification in tests/dual_gate.cpp and the multicore and I/O stress
+examples. Evidence and unresolved timing limits in docs/multicore.rst.
+<<<
+
+[REQUIREMENT]
 UID: NXR-SIM-AMP-002
 STATUS: Draft
 TITLE: Detect impossible SPSC occupancy
