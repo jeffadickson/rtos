@@ -27,19 +27,44 @@ struct Shared {
 [[gnu::section(".mailbox")]] constinit Shared shared;
 #endif
 
-[[noreturn]] void finish(bool pass, unsigned line=__builtin_LINE()) {
+// Each counter has one writer. Diagnostics sample without taking another
+// scheduler lock. Multiple CPUs may hit the same deadline simultaneously.
+struct Progress {
+    unsigned file_sweeps{}, net_sweeps{}, rounds_done[2]{}, remote_done{};
+};
+constinit Progress progress;
+constinit unsigned reporting;
+
+[[noreturn]] void finish(bool pass, unsigned line=__builtin_LINE(),
+                         const char* cause="check", Tick observed=0) {
+    // Elect one UART writer so two failures cannot interleave the marker.
+    if (__atomic_exchange_n(&reporting,1u,__ATOMIC_ACQ_REL)) for (;;) {}
 #if defined(__riscv)
     auto* uart = reinterpret_cast<volatile uint8_t*>(0x10000000);
 #else
     auto* uart = reinterpret_cast<volatile uint32_t*>(0x09000000);
 #endif
+    auto field=[&](const char* label, unsigned value) {
+        while (*label) *uart=*label++;
+        char buf[10];
+        unsigned n=0;
+        do {
+            buf[n++]=static_cast<char>('0'+value%10);
+            value/=10;
+        } while (value);
+        while (n) *uart=buf[--n];
+    };
     if (!pass) {
-        *uart='0'+rtos::cpu_id();
-        *uart=':';
-        *uart='0'+line/100;
-        *uart='0'+line/10%10;
-        *uart='0'+line%10;
-        *uart=' ';
+        while (*cause) *uart=*cause++;
+        field(" cpu=",cpu_id());
+        field(" line=",line);
+        field(" tick=",observed);
+        field(" fs=",__atomic_load_n(&progress.file_sweeps,__ATOMIC_RELAXED));
+        field(" net=",__atomic_load_n(&progress.net_sweeps,__ATOMIC_RELAXED));
+        field(" p0=",__atomic_load_n(&progress.rounds_done[0],__ATOMIC_RELAXED));
+        field(" p1=",__atomic_load_n(&progress.rounds_done[1],__ATOMIC_RELAXED));
+        field(" remote=",__atomic_load_n(&progress.remote_done,__ATOMIC_RELAXED));
+        *uart='\n';
     }
     for (auto* p = pass ? "NexRT PASS\n" : "NexRT FAIL\n"; *p; ++p) *uart = *p;
 #if defined(__riscv)
@@ -55,8 +80,10 @@ struct Shared {
 }
 
 #define CHECK(x) do { if (!(x)) finish(false); } while (false)
-void pause_tick() {
-    CHECK(ticks()<7000 && sleep_for(1));
+void pause_tick(unsigned caller=__builtin_LINE()) {
+    const Tick now=ticks();
+    if (now>=7000) finish(false,caller,"deadline",now);
+    if (!sleep_for(1)) finish(false,caller,"sleep-rejected",now);
 }
 
 #if SECONDARY
@@ -109,6 +136,7 @@ void remote(void*) {
             if (r.status==Status::ok) break;
             CHECK(r.status==Status::busy || r.status==Status::offline);
         }
+        __atomic_store_n(&progress.remote_done,i+1,__ATOMIC_RELAXED);
     }
     __atomic_store_n(&shared.done,1u,__ATOMIC_RELEASE);
 }
@@ -228,6 +256,7 @@ void storage_worker(void*) {
     unsigned turn=0;
     for (;;) {
         for (unsigned i=0;i<5 && files.step();++i) {}
+        __atomic_store_n(&progress.file_sweeps,turn+1,__ATOMIC_RELAXED);
         if (++turn%4==0) {
             const auto r=files.maintain();
             CHECK(r==Code::ok || r==Code::no_space);
@@ -237,8 +266,10 @@ void storage_worker(void*) {
 }
 
 void network_worker(void*) {
+    unsigned turn=0;
     for (;;) {
         for (unsigned i=0;i<4;++i) network.step(4);
+        __atomic_store_n(&progress.net_sweeps,++turn,__ATOMIC_RELAXED);
         if (!dev.pending && __atomic_load_n(&completed,__ATOMIC_ACQUIRE)==2
 #if !RTOS_SMP
             && __atomic_load_n(&shared.done,__ATOMIC_ACQUIRE)
@@ -353,6 +384,7 @@ void producer(void* arg) {
             CHECK(files.submit(id,q)==Status::ok);
             wait_file(Code::not_found);
         }
+        __atomic_store_n(&progress.rounds_done[id],i+1,__ATOMIC_RELAXED);
     }
     __atomic_add_fetch(&completed,1u,__ATOMIC_RELEASE);
 }

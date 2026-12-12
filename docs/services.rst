@@ -257,6 +257,174 @@ The stock privileged and protected dual profiles and the unprotected
 service profile with ThreadPool disabled each passed all four cases
 once after the stress run. The off profile omits client recycling.
 
+I/O deadline investigation
+~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+NXR-SERVICE-009 is a draft diagnostic requirement. The ten-minute
+campaign on 29b7243 completed 1920 tests with two RV32 SMP failures,
+one per profile. The UART output indicated line 59 (interleaved in the protected case),
+where one check combined
+the 7000-tick deadline with sleep_for(1). All 24 original binary hashes
+verified. Both original RV32 SMP images passed when QEMU had two host
+CPUs and hit the combined check when pinned to one. That experiment
+cannot distinguish which condition failed on the historical runs.
+
+The diagnostic firmware splits those checks, prints the caller, tick,
+worker sweep counts and client progress, and elects a single UART
+reporter per image. Counters are relaxed atomic samples, so they need
+not describe the same instant. AMP peers have separate images and
+report only local counters. A client-round count of 160 means that
+client completed its loop. The time check is sampled at worker pauses,
+so the printed tick may exceed the limit. The 1 kHz tick, 7000-tick
+guard and CTest timeout were unchanged. The source was 29b7243 plus
+the diagnostic change to examples/io_stress.cpp, SHA-256
+075b6f882b044e44f20ce2105db5f9a2a1296bfc95fd3205a5c30b7737054184.
+The separate MT3 profile was added after these images were built.
+
+For a negative test, replace only the one-tick sleep in pause_tick
+with sleep_for(0x80000000u) in an isolated build. Both privileged
+SMP images failed as expected, reporting sleep-rejected instead of
+deadline. The current host io_services fixture repeated the header
+coverage counts above. The target-only diagnostics have no line or
+branch coverage measurement.
+
+**Reproduction.** Use the tool versions and ON/OFF build commands above.
+Use a separate build directory per profile. For the 69-minute run,
+start one loop per profile concurrently with a common 4140-second
+monotonic admission window. Each loop runs the following once per
+batch, records its return code and elapsed time, and continues after
+test failures. Drain the last batches after the window. Do not run
+the affinity controls as part of these counts.
+
+.. code-block:: bash
+
+   test -d "$build" || exit 1
+   ctest --test-dir "$build" -j2 --output-on-failure
+
+
+**69-minute result, 2026-12-12.** The window ran from 19:27:46 UTC
+through 20:36:46 UTC. The final batch drained by 20:36:48.43 UTC.
+The two unpinned loops completed 1714 privileged and 1634 protected
+batches. Each test rebooted the guest. This was a repeated-boot test,
+with no claim that one kernel ran uninterrupted for 69 minutes.
+
+======================  =========  ==========  ======
+Configuration           Passed     Deadlines   Total
+======================  =========  ==========  ======
+Privileged AArch64 AMP  1714       0           1714
+Privileged RV32 AMP     1714       0           1714
+Privileged AArch64 SMP  1704       10          1714
+Privileged RV32 SMP     1702       12          1714
+Protected AArch64 AMP   1634       0           1634
+Protected RV32 AMP      1634       0           1634
+Protected AArch64 SMP   1629       5           1634
+Protected RV32 SMP      1622       12          1634
+Total                   13353      39          13392
+======================  =========  ==========  ======
+
+All 39 failures were deadline reports between ticks 7000 and 7139.
+The storage worker reported first in 23 cases and the network worker
+in 16. Neither identifies the task responsible for the delay.
+There were no sleep rejections, host timeouts or failed data checks
+in the logs. A missed deadline leaves the rest of that workload
+unverified. The SMP timing requirement remains open.
+
+The host exposed 12 logical CPUs. For each batch estimate WSL-wide
+CPU pressure by dividing the change in /proc/pressure/cpu some total
+(microseconds) by elapsed microseconds between consecutive batch
+starts, including the final stop sample. At least one runnable task
+was waiting during that fraction of the interval. These descriptive
+groups were selected after observation. Batch windows overlap across
+profiles. The samples include other host work, including concurrent
+low-priority RTL builds, synthesis and the separate control runs.
+The first failures preceded those RTL jobs.
+
+=====================  ========  ==============
+CPU pressure           Batches   Failed batches
+=====================  ========  ==============
+Below 5%               2743      0
+5% to below 20%        339       1
+At least 20%           266       29
+=====================  ========  ==============
+
+All 24 original ELF and binary hashes verified after the campaign.
+Rebuilding after the separate MT3 integration at 11696a0 with the
+same diagnostics produced 12 byte-identical flat binaries. All eight
+integration cases and 12 static ELF audits passed on that rebuild.
+
+**Controls.** To replay on a host with CPUs 0 and 1 available, run
+both profiles from the corresponding build directories. Test
+multi-thread TCG with mask 0,1 before and after each one-CPU
+comparison. On mask 0 test both multi and single threading. To measure
+instruction-count timing separately, add the indicated icount option
+only for single-thread TCG.
+
+.. code-block:: bash
+
+   test -d "$build/ports/multicore" || exit 1
+   cd "$build/ports/multicore" || exit 1
+   mask=0
+   mode=multi
+   extra=()
+   # For the separate timing sweep, use mode=single and shifts 3, 4, 5.
+   # extra=(-icount shift=4,align=off,sleep=off)
+   opts=(-accel "tcg,thread=$mode" "${extra[@]}" -smp 2 -nic none -display none -monitor none -serial stdio)
+   timeout 14 taskset -c "$mask" qemu-system-riscv32 -M virt -bios none -kernel rv-smp.elf "${opts[@]}"
+   timeout 14 taskset -c "$mask" qemu-system-aarch64 -M virt,gic-version=2 -cpu cortex-a53 \
+     -semihosting -kernel arm-smp.bin "${opts[@]}"
+
+All eight multi-threaded controls with two available host CPUs passed.
+All eight one-CPU controls exceeded the deadline. In the separate
+instruction-count sweep, table entries are passes out of five on a
+single host CPU with two virtual CPUs. All 15 misses were deadlines.
+
+=======================  =======  =======  =======
+Profile                  Shift 3  Shift 4  Shift 5
+=======================  =======  =======  =======
+AArch64 privileged       5        5        5
+AArch64 protected        5        0        5
+RV32 privileged          5        5        0
+RV32 protected           5        5        0
+=======================  =======  =======  =======
+
+The protected ARM case passed at shifts 3 and 5 but failed at 4.
+Instruction scheduling and interrupt phase matter. These are synthetic
+timing controls, with no conversion to a qualified CPU frequency.
+
+**Where execution went.** For privileged RV32 SMP, repeat the two
+single-thread timing controls with shifts 4 and 5, replacing the host
+timeout with 720 seconds for logging. Add QEMU flags
+``-d exec,nochain``. Stream stderr into the following aggregation,
+keeping guest serial stdout separate. Logging may affect timing.
+Translation block occurrences are counts of block entries, with no
+weighting by instructions, duration or useful work.
+
+.. code-block:: bash
+
+   mawk -F/ '/^Trace [0-9]+:/ {count[$2]++;n++} END {for(k in count) print count[k],k;print n,"total"}' | sort -rn
+   test -f rv-smp.elf || exit 1
+   llvm-addr2line-19 -aifC -e rv-smp.elf 0x80003064 0x80003948 0x80001f34 0x800029d4
+   llvm-objdump-19 -dC --no-show-raw-insn --start-address=0x80003040 --stop-address=0x80003084 rv-smp.elf
+
+In this binary PC 0x80003064 loads the FIFO gate's serving counter,
+executes an acquire fence and branches back until this hart owns its
+ticket. That block alone accounted for 46320088 of 49945533 entries
+(92.74%) in the successful shift-4 control and 70095694 of 72963150
+(96.07%) in the failed shift-5 control. The initial shift-5 trace hit
+a 240-second logging timeout and was excluded. The complete replay
+matched all five untraced misses at tick 7030 with 37 and 44 local
+rounds finished. The other leading wait sites map to critical_enter,
+sleep_for and ticks.
+
+A vCPU can burn guest time while its peer cannot release the gate.
+Both controls show heavy spinning, so its presence alone cannot
+classify a failure. The data support contention as a contributor.
+They do not establish the cause of every unpinned miss, a general
+deadlock or a latency guarantee. Preserve the deadline and distinguish
+functional data checks from timing failures. Before changing production
+locking, compare gate wait and hold times on a reserved two-vCPU host
+against the same binaries on a busy host.
+
 Protocol reuse trial
 ~~~~~~~~~~~~~~~~~~~~
 

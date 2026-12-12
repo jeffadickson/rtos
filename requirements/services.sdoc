@@ -76,3 +76,17 @@ Implementation in include/rtos_io_amp.hpp and examples/io_stress.cpp.
 Verification in tests/io_services.cpp, examples/io_stress.cpp and
 docs/services.rst. See also NXR-SIM-AMP-003.
 <<<
+
+[REQUIREMENT]
+UID: NXR-SERVICE-009
+STATUS: Draft
+TITLE: Distinguish missed deadlines from sleep rejection
+STATEMENT: >>>
+The combined I/O stress firmware shall keep its 7000-tick deadline.
+When pausing, it shall distinguish a missed deadline from a rejected
+sleep and report the calling site, CPU, observed tick and progress
+counters. Only one reporter per image may emit the terminal marker.
+Implementation and verification in examples/io_stress.cpp. Evidence
+and reproduction steps in docs/services.rst. This diagnostic does not
+establish a guaranteed completion time on an oversubscribed simulator.
+<<<
