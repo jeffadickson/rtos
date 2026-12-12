@@ -698,6 +698,92 @@ the assisted path as experimental. A full sequence of gate intervals
 paired with host scheduling events is needed to explain delays that
 precede the final request. No hardware latency bound follows.
 
+Consecutive gate intervals and pending timers, 2026-12-12
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Follow NXR-SIM-SMP-003 and NXR-SERVICE-009 at 516e466. In a
+disposable copy of each SMP image measure every *completed* outer
+gate interval on the local CPU between the current timer deadline
+and the next C++ timer entry. Clip request, grant and release times
+to the deadline. Include a previous timer trap if it has already
+programmed the new deadline and runs past it. Exclude the incoming
+timer's own gate acquisition. Sum waits, ownership and release time.
+Time left over includes code outside completed spans, probe overhead,
+assembly and any host descheduling during those gaps.
+
+After each outer release examine the intended interrupt mask in the
+saved state or return frame. When IRQs should become enabled, sample
+RV32 mip and mie for MTIP and MTIE or ARM CNTP_CTL_EL0 for an
+enabled, unmasked timer whose condition is met. This precedes the
+actual restore. It does not establish delivery at the interrupt
+controller or prove that interrupts were continuously masked. Publish
+only complete chains under the gate and snapshot both CPUs before
+printing. Count late entries at least 10 ms after their deadline.
+
+Run one cycle of the four batch orders above for each diagnostic
+build. In the first run all 128 CPU records passed the count and
+interval-sum checks. The table gives the number of late entries with
+at least two completed intervals, and total wait time as a percentage
+of summed lateness after converting both clocks to milliseconds.
+
+=====  ======  =======  ======  =========  ==========
+Case   Passes  Traps    Late    Multiple   Wait share
+=====  ======  =======  ======  =========  ==========
+A      16/16   18250    783     246        60.01%
+B      16/16   27319    562     273        38.52%
+C      16/16   25095    848     346        34.68%
+D      0/16    13737    3334    242        94.26%
+=====  ======  =======  ======  =========  ==========
+
+The worst C entry (round four, protected RV32 CPU 0, timer entry
+189) was 80.533 ms late. A single wait overlapped 80.095 ms. In D
+most late entries likewise did not require repeated acquisitions.
+In a separate serialized replay on CPU 10 with single-thread TCG
+and icount shifts 3, 4 and 5, the assisted build passed 12/12 and
+the default passed 7/12. These timings depend on simulator scheduling.
+
+**What happened after the first pending sample.** Repeat with an
+extra timestamp immediately after observing the timer condition
+and classify the next completed interval. The second build again
+passed 16/16 in A, B and C and 0/16 in D. Its 128 CPU records passed
+the consistency checks. In 1315 of 1435 late entries the timer was
+observed pending before a planned unmask. Of those, 93 had another
+completed interval before timer entry. All 93 first intervening
+intervals handled a rescheduling IPI. In 34 cases the remaining
+delay after the sample reached 10 ms with an intervening IPI.
+This association does not identify the IPI's own execution cost.
+In D the entire period after that first pending sample contributed
+4.19% of late-entry delay. Waiting for gate ownership contributed
+93.44%. Do not add these percentages because they can overlap.
+
+**ARM priority control.** An exploratory priority change also changed
+the instruction layout. Discard that comparison for causal attribution.
+Instead load PPI 30 priority from a volatile constant in both builds.
+Use 0x80 (equal to rescheduling SGI 1) or 0x60 (timer preferred).
+SGI 2 remains at 0. Verify with cmp -l that each of the four flat
+binary pairs differs in exactly one byte (octal 200 versus 140).
+Only these matched pairs contribute to the following results.
+
+Run each gate and priority with both user settings concurrently,
+restricted to CPU pair 4,5, for four rounds, alternating priority
+order between rounds. With equal priority four late entries had
+another completed interval after the pending sample. With the timer
+preferred none did. Default passed 0/8 at each priority, assisted
+8/8 at each. Repeat serially on CPU 10 for icount shifts 3, 4 and 5.
+Default passed 5/6 per priority and assisted 6/6 per priority. The
+default's 31 intervening IPI cases at equal priority fell to zero.
+The protected default shift-5 failure still occurred at tick 7014
+with client progress 108 and 116 in both images. All 112 matched
+CPU records passed the consistency checks.
+
+Keep production priorities unchanged. IPI ordering contributed to
+some individual delays. Removing that ordering did not fix the
+misses. The next measurement should pair timer entry with completion
+of the incoming handler's own acquisition and the selected task's
+return to execution. This test covers pre-entry delay only. The
+simulator, probe and host load all affect the schedule. No hardware
+or worst-case latency claim follows.
+
 Protocol reuse trial
 ~~~~~~~~~~~~~~~~~~~~
 
