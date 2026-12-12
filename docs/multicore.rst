@@ -407,3 +407,49 @@ LF SHA-256
    04a59d9b6701f8812fe5b5d6c4f958adaefbb1402fb17bf1936d2ea4619b6aa8  include/rtos_amp_link.hpp
    75cb1adce331260e446d2cbb2e6c5764a308d5afcf3794b2029e01ad26dc7745  tests/amp_restart.cpp
    0d71c5d1a0f12a4ec620fbbee3674a8ffb634eaea84c3fa19715a9d1bd7d22b5  examples/multicore.cpp
+
+Extended software stress on bfc6b1f
+-----------------------------------
+
+On 2026-12-12, WSL Ubuntu 24.04, Clang 19.1.1, CTest 3.28.3,
+QEMU 8.2.2. Use the three dual configurations above, replacing
+``until-fail:100`` with ``until-fail:300``. Each of arm-amp, rv-amp,
+arm-smp and rv-smp passed 300 times per configuration (3600/3600).
+The 1200 privileged AMP cases exercised 2400 independent warm restarts
+(NXR-SIM-AMP-003). Protected cases exercised their separate isolation
+workload. No physical hardware or experimental scheduler was used.
+
+For sustained contention, in a disposable copy of examples/multicore.cpp
+increase SMP iterations per worker from 300 to 30000 and expected passes
+from 900 to 90000. Increase the AMP exchange count and final tick threshold
+from 32 to 4096. Leave deadlines unchanged. SHA-256 of the modified example
+was 4d0402ab71bd36abffad631d781bb3ad1b579f83baf3938cf78ecd795b2a7f5e.
+Rebuild the ThreadPool profile and use ``--repeat until-fail:3`` with
+four parallel cases. All 12 passed, including 540000 SMP critical sections
+and 24576 AMP exchanges. Slowest case was rv-amp at 9.64 seconds against
+a ten-second CTest limit. Host load can affect this margin. Wall time
+does not measure interrupt latency.
+
+Run the MPS2 timer-wrap commands above with C++20, 25000 rounds and a
+120-second timeout. All three shifts passed with 50000 messages and
+50000 token handoffs each. The host commands below use the instrumented
+host build above and a fresh output directory.
+
+.. code-block:: bash
+
+   test -d "$out/host" || exit 1
+   export LLVM_PROFILE_FILE="$out/%m.profraw"
+   seq 1 1024 | xargs -n1 -P2 "$out/host/ipc_random_test"
+   ctest --test-dir "$out/host" -j2 --repeat until-fail:500 --output-on-failure \
+     -R '^(amp_restart|ipc_wait_order|smp_selection|synchronization|mutex_inheritance|synchronization_edges|synchronization_deadlines|lifecycle|services|scheduler)$'
+
+All 3072 seed/capacity combinations passed (153600000 IPC operations).
+Seed zero returned the expected error code 2. All 5000 host repetitions
+passed. Each amp_restart run reuses the same randomized sequence, while
+the concurrent part depends on host scheduling. Use separate LLVM 19
+profiles per binary because combining different fixture configurations
+produced mismatched function warnings. In the isolated campaign profiles
+rtos_amp_link.hpp reached 74/74 lines and 58/58 branches in amp_restart,
+sync.cpp 82/166 and 34/116 in ipc_random, and scheduler.hpp 62/124 and
+51/66 in smp_selection. Firmware coverage was unmeasured. No new mutation
+campaign ran during this stress-only pass.
