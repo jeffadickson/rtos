@@ -31,6 +31,9 @@ template<class T, size_t Capacity> class Queue {
         if (used_ == Capacity) { cpp26::sat_inc(full_); return Result::full; }
         slots_[(head_ + used_) % Capacity] = value;
         ++used_;
+#if RTOS_POLL
+        detail::publish_ready(this,1,lock);
+#endif
         if (used_ > high_water_) high_water_ = used_;
         return Result::ok;
     }

@@ -139,7 +139,7 @@ template<class T, uint8_t CeilingPriority>
 class CeilingResource {
     static_assert(CeilingPriority > 0u,
                   cpp26::format_range_error("CeilingResource::CeilingPriority", CeilingPriority, 1u, 255u));
-    Mutex mutex_{CeilingPriority};
+    Mutex mutex_{MutexPolicy::ceiling, CeilingPriority};
     T value_{};
 
 public:

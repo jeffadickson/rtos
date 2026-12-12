@@ -54,6 +54,9 @@ struct Thread {
     Tick wake{};
     /// Base priority: larger numbers win. Effective priority includes donations.
     uint8_t priority{};
+#if RTOS_SYNC && !RTOS_HW_SCHED
+    uint8_t preempt_depth{}; // Remains local to this thread across IRQs.
+#endif
 #if RTOS_SYNC
     uint8_t effective_priority{};
     detail::WaitNode wait{};
@@ -125,6 +128,31 @@ bool create(Thread& t, Entry e, void* arg, uint8_t p, Stack<N>& s, const char* n
 bool register_external_irq(IrqHandler handler, void* context = nullptr);
 /// NVIC lines 0..31 on MPS2. A single machine interrupt input uses line zero.
 bool register_external_irq(unsigned line, IrqHandler handler, void* context);
+/// NVIC uses subpriorities 0..3. Routed RV32 sources use board priority encoding.
+bool register_external_irq(unsigned line, IrqHandler handler, void* context, uint8_t priority);
+#if RTOS_IRQ_LINES > 1
+/// Boot-owned controller adapter. Claim returns zero on a spurious interrupt.
+struct IrqController {
+    void* device;
+    bool (*enable)(void*, unsigned, uint8_t);
+    unsigned (*claim)(void*);
+    void (*complete)(void*, unsigned);
+};
+bool register_irq_controller(IrqController);
+#endif
+#if RTOS_SYNC && !RTOS_HW_SCHED
+/// Prevent local thread preemption until the outer scope exits. IRQs remain live.
+/// Blocking operations fail in this scope. Never use it to protect shared SMP data.
+class PreemptLock {
+    Thread* owner_{};
+public:
+    PreemptLock();
+    ~PreemptLock();
+    PreemptLock(const PreemptLock&) = delete;
+    PreemptLock& operator=(const PreemptLock&) = delete;
+    bool acquired() const { return owner_ != nullptr; }
+};
+#endif
 /// Hooks run serialized in trap context. No blocking, re-entry or allocation.
 struct KernelHooks {
     void (*event)(uint64_t cycles, uint16_t event_id, unsigned cpu, uint32_t argument){};
@@ -149,6 +177,11 @@ bool register_budget_fault_hook(BudgetFaultHook hook);
  * conflict halts. Zero application threads is valid. No runtime constructors run.
  */
 [[noreturn]] void start(uint32_t clock_hz, uint32_t tick_hz = RTOS_TICK_HZ);
+#if RTOS_THREAD_POOL
+/// Restart the same trusted permanent job. Raw references identify this
+/// logical task across restarts. Use ThreadPool handles for unrelated jobs.
+detail::WaitResult restart(Thread&);
+#endif
 /// Reconsider priorities and rotate equal-priority peers; a no-op before start.
 void yield();
 // Zero yields. Delays must be <= INT32_MAX ticks. Returns false for invalid delay.

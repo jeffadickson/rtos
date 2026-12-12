@@ -1,0 +1,38 @@
+[DOCUMENT]
+TITLE: Additional NexRT services
+UID: NXR-SERVICE-EXTENSIONS
+
+[REQUIREMENT]
+UID: NXR-SERVICE-003
+STATUS: Draft
+TITLE: Heterogeneous readiness
+STATEMENT: >>>
+A single finite wait shall report queue, semaphore or masked event readiness
+without consuming the source and detach on timeout or cancellation.
+Implementation in include/rtos_poll.hpp and src/sync.cpp. Verification in
+tests/services.cpp and examples/protection.cpp. Evidence in docs/services.rst.
+<<<
+
+[REQUIREMENT]
+UID: NXR-SERVICE-004
+STATUS: Draft
+TITLE: Slab ownership transfer
+STATEMENT: >>>
+The slab FIFO shall transfer a validated index without copying payloads,
+reject stale and foreign leases and bound storage at compile time.
+Implementation in include/rtos_pool_queue.hpp. Verification in tests/services.cpp.
+Evidence in docs/services.rst.
+<<<
+
+[REQUIREMENT]
+UID: NXR-SERVICE-005
+STATUS: Draft
+TITLE: Scheduling controls and static interrupt routing
+STATEMENT: >>>
+The software scheduler shall support nested thread preemption deferral
+with live interrupts, immediate ceilings, trusted permanent job restart,
+idle trace events and boot-static interrupt source dispatch.
+Implementation in src/kernel.cpp, src/mutex.cpp and include/rtos_irq.hpp.
+Verification in tests/lifecycle.cpp, tests/services.cpp, examples/arm_stress.cpp
+and examples/protection.cpp. Evidence and gaps in docs/services.rst.
+<<<

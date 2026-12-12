@@ -26,6 +26,7 @@ enum EventId : uint16_t {
     ev_storage_badblock = 0x0009u,
     ev_script_run       = 0x000Au,
     ev_elf_load         = 0x000Bu,
+    ev_idle             = 0x000Cu,
     ev_user_base        = 0x0100u,
 };
 

@@ -14,7 +14,7 @@ if(NOT ARM_LIBGCC)
   execute_process(COMMAND ${ARM_GCC} -mcpu=cortex-m3 -mthumb -mfloat-abi=soft -print-libgcc-file-name
     OUTPUT_VARIABLE ARM_LIBGCC OUTPUT_STRIP_TRAILING_WHITESPACE COMMAND_ERROR_IS_FATAL ANY)
 endif()
-file(GLOB headers CONFIGURE_DEPENDS ${PROJECT_SOURCE_DIR}/include/*.hpp ${PROJECT_SOURCE_DIR}/src/*.hpp)
+file(GLOB headers CONFIGURE_DEPENDS ${PROJECT_SOURCE_DIR}/include/*.hpp ${PROJECT_SOURCE_DIR}/include/rtos/detail/*.hpp ${PROJECT_SOURCE_DIR}/src/*.hpp)
 function(witness arch port runtime)
   if(NOT EXISTS "${runtime}")
     message(FATAL_ERROR "Missing ${arch} libgcc archive")
@@ -28,7 +28,7 @@ function(witness arch port runtime)
     set(target --target=arm-none-eabi -mcpu=cortex-m3 -mthumb -mfloat-abi=soft)
     set(sim ${QEMU_ARM} -M mps2-an385 -serial none -semihosting -icount shift=3,align=off,sleep=off)
   else()
-    set(target --target=riscv32-none-elf -march=rv32im_zicsr -mabi=ilp32 -mno-relax -Wl,--defsym=__virt_ram=1)
+    set(target -DRTOS_IRQ_LINES=32 --target=riscv32-none-elf -march=rv32im_zicsr -mabi=ilp32 -mno-relax -Wl,--defsym=__virt_ram=1)
     set(sim ${QEMU_RV} -M virt -bios none -nic none -serial stdio)
   endif()
   list(TRANSFORM src PREPEND "${PROJECT_SOURCE_DIR}/")
@@ -37,7 +37,7 @@ function(witness arch port runtime)
     COMMAND ${CLANG} -std=c++26 -O2 -g -Wall -Wextra -Werror -ffreestanding -nostdlib
       -fno-rtti -fno-exceptions -fdata-sections -ffunction-sections --ld-path=${LLD} -Wl,--gc-sections
       -Iinclude -Isrc -I${dir} -DRTOS_HW_PROTECT=1 -DRTOS_USER_MODE=1 -DRTOS_THREAD_POOL=1
-      -DRTOS_SYNC=1 -DRTOS_STACK_WATERMARK=1 -DRTOS_NOTIFY_SLOTS=4 -DRTOS_MAX_THREADS=8
+      -DRTOS_POLL=1 -DRTOS_SYNC=1 -DRTOS_STACK_WATERMARK=1 -DRTOS_NOTIFY_SLOTS=4 -DRTOS_MAX_THREADS=8
       ${target} -Wl,-T,${dir}/link.ld ${src} ${runtime} -o ${image}
     WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
     DEPENDS ${src} ${headers} ${port_headers} ${PROJECT_SOURCE_DIR}/${dir}/link.ld ${runtime} VERBATIM)

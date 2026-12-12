@@ -29,9 +29,9 @@ namespace {
 #ifdef RTOS_NVIC_LINES
 constexpr unsigned irq_count = RTOS_NVIC_LINES;
 #else
-constexpr unsigned irq_count = 1;
+constexpr unsigned irq_count = RTOS_IRQ_LINES;
 #endif
-struct IrqSlot { rtos::IrqHandler handler; void* context; };
+struct IrqSlot { rtos::IrqHandler handler; void* context; uint8_t priority; };
 struct Cpu {
     rtos::Thread idle_thread;
     rtos::Stack<RTOS_IDLE_STACK_BYTES> idle_stack;
@@ -39,6 +39,9 @@ struct Cpu {
     bool running;
     bool yield_requested;
     IrqSlot irq[irq_count];
+#if RTOS_IRQ_LINES > 1
+    rtos::IrqController controller;
+#endif
     rtos::KernelHooks hooks;
 #if RTOS_SYNC
     bool handling_interrupt;
@@ -128,6 +131,9 @@ void idle(void*) {
                 }
             }
         }
+#endif
+#if RTOS_TRACE
+        { Lock lock; emit(rtos::trace::ev_idle,0); }
 #endif
         rtos::port::idle();
     }
@@ -301,11 +307,18 @@ bool reserve_pool(const void* owner, size_t extent, Thread* threads, unsigned co
 }
 
 bool recycle(Thread& t, Entry e, void* argument, uint8_t priority, const char* name) {
-    if (!calling_thread() || !e || !t.pool || !registry().contains(t) || &t == local().current ||
+    if (!calling_thread() || !e || !registry().contains(t) || &t == local().current ||
         t.generation == UINT32_MAX || t.wait.queue || t.owned_mutexes || t.held_mutexes ||
         (t.state != State::finished && t.state != State::quarantined)) return false;
 #if RTOS_SMP
     if (t.dispatched) return false;
+    const auto affinity = t.affinity;
+#endif
+#if RTOS_USER_MODE
+    if (t.user) return false;
+#endif
+#if RTOS_BUDGET_WATCHDOG
+    const auto budget = t.budget_cycles;
 #endif
     const auto owner = t.pool;
     const auto extent = t.pool_extent;
@@ -320,8 +333,26 @@ bool recycle(Thread& t, Entry e, void* argument, uint8_t priority, const char* n
     t.pool_extent = extent;
     t.generation = generation;
     initialize(t,e,argument,priority,stack,bytes,name);
+#if RTOS_SMP
+    if (!owner) t.affinity = affinity;
+#endif
+#if RTOS_BUDGET_WATCHDOG
+    if (!owner) t.budget_cycles = budget;
+#endif
     return true;
 }
+}
+Result restart(Thread& t) {
+    detail::Critical lock;
+    if (!detail::calling_thread()) return Result::context;
+    if (!registry().contains(t) || t.pool || !t.entry) return Result::invalid;
+#if RTOS_USER_MODE
+    if (t.user) return Result::invalid;
+#endif
+    if (t.generation == UINT32_MAX) return Result::overflow;
+    if (!detail::recycle(t,t.entry,t.argument,t.priority,t.name)) return Result::busy;
+    lock.changed();
+    return Result::ok;
 }
 #endif
 
@@ -368,12 +399,31 @@ bool register_external_irq(IrqHandler handler, void* context) {
 }
 
 bool register_external_irq(unsigned line, IrqHandler handler, void* context) {
+    return register_external_irq(line,handler,context,1);
+}
+#if RTOS_IRQ_LINES > 1
+bool register_irq_controller(IrqController controller) {
+    Lock lock;
+    if (local().running || local().controller.enable || !controller.enable ||
+        !controller.claim || !controller.complete) return false;
+    local().controller = controller;
+    return true;
+}
+#endif
+bool register_external_irq(unsigned line, IrqHandler handler, void* context, uint8_t priority) {
     Lock lock;
 #if defined(__aarch64__)
     return false; // GIC port currently reserves all peripheral inputs.
 #endif
     if (local().running || !handler || line >= irq_count || local().irq[line].handler) return false;
-    local().irq[line] = {handler, context};
+#ifdef RTOS_NVIC_LINES
+    if (priority > 3) return false;
+#elif RTOS_IRQ_LINES > 1
+    if (!line || !priority || !local().controller.enable) return false;
+#else
+    if (priority != 1) return false;
+#endif
+    local().irq[line] = {handler, context, priority};
     return true;
 }
 
@@ -473,7 +523,11 @@ bool register_budget_fault_hook(BudgetFaultHook hook) {
     for (unsigned line = 0; line < irq_count; ++line) {
         if (!local().irq[line].handler) continue;
 #ifdef RTOS_NVIC_LINES
-        port::enable_external_irq(line);
+        port::enable_external_irq(line,local().irq[line].priority);
+#elif RTOS_IRQ_LINES > 1
+        auto& c = local().controller;
+        if (!c.enable(c.device,line,local().irq[line].priority)) stop();
+        port::enable_external_irq();
 #else
         port::enable_external_irq();
 #endif
@@ -506,6 +560,26 @@ bool set_affinity(Thread& t, uint8_t mask) {
 }
 #endif
 
+#if RTOS_SYNC && !RTOS_HW_SCHED
+PreemptLock::PreemptLock() {
+    Lock lock;
+    auto* t = detail::calling_thread();
+    if (!t || t->preempt_depth == UINT8_MAX) return;
+    ++t->preempt_depth;
+    owner_ = t;
+}
+PreemptLock::~PreemptLock() {
+    if (!owner_) return;
+    bool release;
+    {
+        Lock lock;
+        if (owner_ != detail::calling_thread() || !owner_->preempt_depth) stop();
+        release = --owner_->preempt_depth == 0;
+    }
+    if (release) port::reschedule();
+}
+#endif
+
 void yield() {
     if (!local().running) return;
     Lock lock;
@@ -522,6 +596,9 @@ bool sleep_for(Tick delay) {
     // A suspended context retains its port mask; restore the caller's prior mask
     // after resume (RISC-V MIE or Cortex-M BASEPRI).
     Lock lock;
+#if RTOS_SYNC && !RTOS_HW_SCHED
+    if (local().current->preempt_depth) return false;
+#endif
     local().current->wake = registry().now + delay;
     local().current->state = State::sleeping;
 #if RTOS_BUDGET_WATCHDOG
@@ -538,6 +615,9 @@ bool sleep_for(Tick delay) {
 bool sleep_until(Tick& next_wake, Tick step_ticks) {
     if (!local().running || step_ticks == 0 || step_ticks > 0x7fffffffu) return false;
     Lock lock;
+#if RTOS_SYNC && !RTOS_HW_SCHED
+    if (local().current->preempt_depth) return false;
+#endif
     const Tick target = next_wake + step_ticks;
     next_wake = target;
     const Tick remaining = static_cast<Tick>(target - registry().now);
@@ -650,6 +730,9 @@ Result wait_notification_at(unsigned index, uint32_t& received, Tick timeout, ui
         return Result::ok;
     }
     if (timeout == 0) return Result::empty;
+#if !RTOS_HW_SCHED
+    if (local().current->preempt_depth) return Result::context;
+#endif
     local().current->wake = registry().now + timeout;
 #if RTOS_NOTIFY_SLOTS > 1
     local().current->waiting_slot = static_cast<uint8_t>(index);
@@ -960,11 +1043,20 @@ extern "C" uint32_t* rtos_trap(uint32_t* frame, uint32_t cause) {
 #endif
 #ifdef RTOS_NVIC_LINES
         const unsigned line = cause - 16;
+#elif RTOS_IRQ_LINES > 1
+        auto& c = local().controller;
+        if (!c.claim) stop();
+        const unsigned line = c.claim(c.device);
+        if (line) { // A controller may withdraw the interrupt before the claim.
 #else
         const unsigned line = 0;
 #endif
         if (line >= irq_count || !local().irq[line].handler) stop();
         local().irq[line].handler(local().irq[line].context);
+#if RTOS_IRQ_LINES > 1 && !defined(RTOS_NVIC_LINES)
+        c.complete(c.device,line);
+        }
+#endif
         rotate = false;
     } else {
         stop();
@@ -1036,7 +1128,13 @@ extern "C" uint32_t* rtos_trap(uint32_t* frame, uint32_t cause) {
         if (next->state != rtos::State::ready) stop();
     }
 #else
-    next = registry().pick(local().current, rotate, rtos::cpu_id());
+#if RTOS_SYNC
+    // IRQ processing and deadlines continue. A fault or exit always wins.
+    if (local().current && local().current->preempt_depth &&
+        local().current->state == rtos::State::ready) next = local().current;
+    else
+#endif
+        next = registry().pick(local().current, rotate, rtos::cpu_id());
 #endif
     if (!next) next = &local().idle_thread;
     if (!guard_ok(*next)) stop();

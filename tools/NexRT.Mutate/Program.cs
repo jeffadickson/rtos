@@ -63,6 +63,18 @@ public static class Program
     public static readonly MutantSpec[] Catalog =
     [
         // --- Filesystem & ECC (include/rtos_storage.hpp, src/storage.cpp) ---
+        new("POLL_MASK", "services2", "src/sync.cpp",
+            "!(source.mask & bits)", "bits == 0",
+            "services_test", "^services$", "Accept unrelated event flags"),
+        new("SLAB_TRANSFER", "services2", "include/rtos_pool_queue.hpp",
+            "slots_[h.slot].phase = Phase::queued;", "slots_[h.slot].phase = Phase::producer;",
+            "services_test", "^services$", "Retain access after transfer"),
+        new("SLAB_OWNER", "services2", "include/rtos_pool_queue.hpp",
+            "h.owner != this || ", "",
+            "services_test", "^services$", "Drop pool identity guard"),
+        new("PREEMPT_DEPTH", "services2", "src/kernel.cpp",
+            "local().current->preempt_depth &&", "false &&",
+            "lifecycle_test", "^lifecycle$", "Preempt thread inside nested lock"),
         new("POOL_GENERATION", "lifecycle", "include/rtos_thread_pool.hpp",
             "h.generation == slots_[h.slot].generation", "true",
             "lifecycle_test", "^lifecycle$", "Accept a superseded handle"),
@@ -295,7 +307,7 @@ public static class Program
         Console.Error.WriteLine("Usage:");
         Console.Error.WriteLine("  NexRT.Mutate self-test");
         Console.Error.WriteLine("  NexRT.Mutate check <repo-root>");
-        Console.Error.WriteLine("  NexRT.Mutate run <repo-root> <build-dir> [--suite all|lifecycle|storage|services|elf|script|monitor|rtl] [--timeout-sec 20]");
+        Console.Error.WriteLine("  NexRT.Mutate run <repo-root> <build-dir> [--suite all|services2|lifecycle|storage|services|elf|script|monitor|rtl] [--timeout-sec 20]");
     }
 
     private static int RunSelfTest()

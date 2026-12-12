@@ -1,6 +1,25 @@
 #include "rtos_sync.hpp"
 
 namespace rtos::detail {
+#if RTOS_POLL
+constinit WaitQueue poll_waiters;
+void publish_ready(const void* object, uint32_t bits, Critical& lock) {
+    for (auto* t = poll_waiters.first(); t;) {
+        auto* next = t->wait.next;
+        auto& request = *static_cast<PollRequest*>(t->wait.data);
+        for (size_t i=0; i<request.count; ++i) {
+            const auto& source = request.sources[i];
+            if (source.object != object || !(source.mask & bits)) continue;
+            request.selected = i;
+            poll_waiters.complete(*t,Result::ok);
+            lock.changed();
+            break;
+        }
+        t = next;
+    }
+}
+#endif
+
 Thread* WaitQueue::best() const {
     // Enrollment order is stable; strict '>' preserves FIFO among equal priorities.
     Thread* chosen = nullptr;
@@ -17,6 +36,9 @@ Result WaitQueue::wait(Tick timeout, void* data, uint32_t mask, uint8_t flags) {
     // between testing availability, publishing this node and becoming blocked.
     auto* t = calling_thread();
     if (!t || t->state != State::ready || t->wait.queue) return Result::context;
+#if !RTOS_HW_SCHED
+    if (t->preempt_depth) return Result::context;
+#endif
     if (timeout == 0 || timeout > MaxWait) return Result::invalid;
     t->wait.queue = this;
     t->wait.next = nullptr;
@@ -105,6 +127,9 @@ Result Semaphore::release_locked(detail::Critical& lock) {
     }
     if (count_ == maximum_) return Result::overflow;
     ++count_;
+#if RTOS_POLL
+    detail::publish_ready(this,1,lock);
+#endif
     return Result::ok;
 }
 
@@ -168,6 +193,9 @@ Result EventFlags::set_locked(uint32_t bits, detail::Critical& lock) {
         waiters_.complete(*chosen, Result::ok);
         lock.changed();
     }
+#if RTOS_POLL
+    if (bits_) detail::publish_ready(this,bits_,lock);
+#endif
     return Result::ok;
 }
 

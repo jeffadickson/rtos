@@ -42,6 +42,20 @@ int main() {
     uint32_t value = 9;
     assert(wait_notification_at(4,value) == Result::invalid && value == 9);
     assert(pool.notify(h,17,3) == Result::ok);
+    {
+        PreemptLock outer;
+        assert(outer.acquired());
+        {
+            PreemptLock inner;
+            assert(inner.acquired() && !sleep_for(1));
+            assert(wait_notification(value,1)==Result::context);
+            Semaphore empty(0,1);
+            assert(empty.acquire(2)==Result::context);
+            port::clock = 10;
+            assert(rtos_trap(app.context,15) == app.context && ticks()==1);
+        }
+        assert(rtos_trap(app.context,11) == app.context);
+    }
     assert(rtos_trap(app.context,11) == t.context);
     Mutex mutex;
     assert(mutex.lock() == Result::ok && mutex.snapshot().owner_generation == h.generation);

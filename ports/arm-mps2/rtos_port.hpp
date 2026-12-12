@@ -73,6 +73,8 @@ inline void install_vector(){
     auto* ccr=reinterpret_cast<volatile uint32_t*>(0xe000ed14);
     *ccr=*ccr|0x200u;
     *reinterpret_cast<volatile uint32_t*>(0xe000ed08)=reinterpret_cast<uintptr_t>(arm_vectors);
+    // Two preemption bits keep BASEPRI 0x40 distinct from SVC priority zero.
+    *reinterpret_cast<volatile uint32_t*>(0xe000ed0c) = 0x05fa0500u;
     *reinterpret_cast<volatile uint8_t*>(0xe000ed1f)=0; // SVC priority zero.
     *reinterpret_cast<volatile uint8_t*>(0xe000ed23)=0x80; // SysTick priority.
 #if RTOS_HW_PROTECT
@@ -85,9 +87,9 @@ inline void install_vector(){
 }
 inline void enable_timer(){} // arm() enables SysTick; BASEPRI holds it until dispatch.
 #define RTOS_NVIC_LINES 32
-inline void enable_external_irq(unsigned line) {
+inline void enable_external_irq(unsigned line, uint8_t priority) {
     // All registered IRQs must be masked by BASEPRI and cannot nest each other.
-    reinterpret_cast<volatile uint8_t*>(0xe000e400)[line] = 0x80;
+    reinterpret_cast<volatile uint8_t*>(0xe000e400)[line] = static_cast<uint8_t>(0x80u | (priority << 4));
     *reinterpret_cast<volatile uint32_t*>(0xe000e100) = 1u << line;
     asm volatile("dsb\nisb" ::: "memory");
 }

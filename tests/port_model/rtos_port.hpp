@@ -23,7 +23,7 @@ inline uint32_t* initialize_context(void* stack, size_t bytes, void(*)()) {
 }
 inline void install_vector() {}
 inline void enable_timer() {}
-inline void enable_external_irq(unsigned line) { enabled |= 1u << line; }
+inline void enable_external_irq(unsigned line, uint8_t) { enabled |= 1u << line; }
 inline void configure_protection(uintptr_t, size_t) {}
 // Lifecycle tests dispatch explicitly after bootstrap so RAII unlocks can return.
 inline bool defer_switch{};

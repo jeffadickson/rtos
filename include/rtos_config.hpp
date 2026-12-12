@@ -184,3 +184,12 @@ static_assert(!RTOS_THREAD_POOL || (RTOS_SYNC && !RTOS_FLIGHT_BUILD && !RTOS_HW_
 static_assert(!RTOS_USER_MODE || (RTOS_HW_PROTECT && RTOS_CPU_COUNT == 1 && !RTOS_HW_SCHED),
               "User tasks require the single-CPU protected software port");
 static_assert(!RTOS_HW_PROTECT || RTOS_STACK_GUARD, "Protected builds require stack sentinels");
+
+#ifndef RTOS_POLL
+#define RTOS_POLL 0
+#endif
+#ifndef RTOS_IRQ_LINES
+#define RTOS_IRQ_LINES 1
+#endif
+static_assert(!RTOS_POLL || RTOS_SYNC, "PollSet requires synchronization");
+static_assert(RTOS_IRQ_LINES >= 1 && RTOS_IRQ_LINES <= 1024);

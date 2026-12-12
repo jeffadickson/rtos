@@ -4,6 +4,8 @@
 #include "rtos_user.hpp"
 #include "rtos_thread_pool.hpp"
 #include "rtos_init.hpp"
+#include "rtos_poll.hpp"
+#include "rtos_irq.hpp"
 namespace {
 using namespace rtos;
 constinit Thread tasks[4], supervisor;
@@ -65,7 +67,35 @@ void job(void*) {
     check(wait_notification_at(0,value) == Result::ok && value == 7);
     runs = runs + 1;
 }
+constinit Thread permanent;
+constinit Stack<1024> permanent_stack;
+constinit volatile unsigned launches;
+void repeat(void*) { launches = launches+1; }
+#if defined(__riscv) && RTOS_IRQ_LINES > 1
+constinit Semaphore tx(0,1);
+void uart_ready(void*) {
+    *reinterpret_cast<volatile uint8_t*>(0x10000001) = 0;
+    check(tx.release_from_isr() == Result::ok);
+}
+#endif
 void monitor(void*) {
+    check(launches == 1);
+    {
+        PreemptLock deferred;
+        check(deferred.acquired() && restart(permanent) == Result::ok && launches == 1);
+        const auto now = ticks();
+        while (ticks()==now) {} // Verify timer IRQ progress without thread preemption.
+        check(launches == 1);
+    }
+    check(launches == 2);
+#if defined(__riscv) && RTOS_IRQ_LINES > 1
+    PollSet<2> ready;
+    EventFlags unused;
+    size_t index{};
+    check(ready.add(unused,1)==Result::ok && ready.add(tx)==Result::ok);
+    *reinterpret_cast<volatile uint8_t*>(0x10000001) = 2; // 16550 THRE interrupt
+    check(ready.wait(index,50)==Result::ok && index==1 && tx.acquire()==Result::ok);
+#endif
     sleep_for(6);
     check(tasks[0].state == State::finished && sentinel == 0x11223344);
     for (unsigned i=1; i<4; ++i) {
@@ -116,6 +146,15 @@ int main() {
     check(create_user(tasks[2],forbidden_read,reinterpret_cast<uintptr_t>(&sentinel),3,private_stacks[2]));
     check(create_user(tasks[3],forbidden_write,reinterpret_cast<uintptr_t>(&private_stacks[0].words[64]),
                       3,private_stacks[3]));
+    check(create(permanent,repeat,nullptr,4,permanent_stack));
+#if defined(__riscv) && RTOS_IRQ_LINES > 1
+    static Plic plic{reinterpret_cast<volatile uint32_t*>(0x0c000000),
+                     reinterpret_cast<volatile uint32_t*>(0x0c002000),
+                     reinterpret_cast<volatile uint32_t*>(0x0c200000),7};
+    check(register_irq_controller(plic.controller()));
+    check(!register_external_irq(0,uart_ready,nullptr,2));
+    check(register_external_irq(10,uart_ready,nullptr,2));
+#endif
     check(create(supervisor,monitor,nullptr,1,supervisor_stack));
 #if defined(__riscv)
     start(10000000);

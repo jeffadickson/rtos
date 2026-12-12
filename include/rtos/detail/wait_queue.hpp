@@ -48,6 +48,13 @@ public:
     Result wait(Tick timeout,void* data=nullptr,uint32_t mask=0,uint8_t flags=0);
     void complete(Thread&,Result);
 };
+#if RTOS_POLL
+// A poll enrollment uses the ordinary embedded wait node for timeout and abort.
+struct PollSource { const void* object; uint32_t mask; uint32_t (*read)(const void*); };
+struct PollRequest { const PollSource* sources; size_t count; size_t& selected; };
+extern WaitQueue poll_waiters;
+void publish_ready(const void* object, uint32_t bits, Critical&);
+#endif
 void expire_wait(Thread&,Tick);
 void abandon_wait(Thread&);
 }

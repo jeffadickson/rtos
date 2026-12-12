@@ -11,11 +11,13 @@ struct MutexInfo {const Thread* owner{};size_t waiters{};bool owner_dead{};
  * the mutex and wakes waiters with owner_dead rather than silently transferring
  * potentially unsafe device state. Never use from an ISR or as an SMP lock.
  */
+enum class MutexPolicy : uint8_t { inherit, ceiling };
 class Mutex {
     detail::WaitQueue waiters_;
     Thread* owner_{};
     Mutex* next_owned_{};
     bool faulted_{};
+    bool invalid_policy_{};
     uint8_t ceiling_{}; // Zero keeps pure inheritance.
     void attach(Thread&);
     void detach();
@@ -23,6 +25,13 @@ class Mutex {
     void abandon(Thread&);
 public:
     constexpr Mutex(uint8_t ceiling = 0) : ceiling_(ceiling) {waiters_.observer=this;waiters_.on_change=&changed;}
+    /// Immediate priority ceiling with inheritance retained for transitive donation.
+    /// Zero denotes pure inheritance. A ceiling policy needs a nonzero priority.
+    constexpr Mutex(MutexPolicy policy, uint8_t ceiling)
+        : Mutex(policy == MutexPolicy::ceiling ? ceiling : 0) {
+        invalid_policy_ = (policy == MutexPolicy::ceiling ? !ceiling :
+                           policy != MutexPolicy::inherit || ceiling != 0);
+    }
     Mutex(const Mutex&)=delete;
     Mutex& operator=(const Mutex&)=delete;
     /// Acquire ownership; priority is donated through a bounded acyclic wait chain.

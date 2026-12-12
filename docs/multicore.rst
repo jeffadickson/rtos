@@ -112,8 +112,8 @@ and the `ELF psABI <https://riscv-non-isa.github.io/riscv-elf-psabi-doc/>`_.
   trap option. See :doc:`protection` for single-CPU PMP and user mode.
 * Boot-reserved pool handles support restart on the software scheduler.
   Indexed notifications, stream trigger levels and explicit startup tables
-  are optional. PollSet, slab queues, preemption locks and generic PLIC/CLIC
-  support remain proposals.
+  are optional. See :doc:`services` for PollSet, slab queues, preemption
+  locks, and the limits of the RV32 interrupt adapters.
 
 Verification
 ------------

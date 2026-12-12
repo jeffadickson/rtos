@@ -80,9 +80,9 @@ permanent registry slots and storage. From a trusted thread call
 ``spawn(handle,entry,arg,priority)``. Keep arguments and names alive.
 ``reclaim(handle)`` returns busy until the terminal job has switched away
 on every CPU. ``restart(handle,entry,arg,priority)`` replaces a terminal
-incarnation directly and updates the handle. Use a one-slot pool for
-in-place restart. Permanent raw Thread registrations retain their original
-lifetime. Stop external DMA and callbacks before reuse. Reinitialization
+incarnation directly and updates the handle. A one-slot pool provides in-place restart. Use ``restart(thread)`` to rerun a permanent trusted thread with its
+existing entry, argument, priority, affinity and budget. It preserves
+logical identity across runs. User tasks are excluded from both restart APIs. Stop external DMA and callbacks before reuse. Reinitialization
 clears stack payload and thread state under the scheduler lock, with
 latency proportional to stack size. Use WorkQueue for short jobs.
 
@@ -105,6 +105,7 @@ termination, automatic device recovery or hardware scheduler reset is offered.
 Verification record
 -------------------
 
+The following results describe commit 7e742fe before the additional services.
 Draft requirements reside in ``requirements/protection.sdoc``.
 On Ubuntu 24.04 WSL with Clang/LLVM 19.1.1, QEMU 8.2.2, CMake 3.28.3
 and Ninja 1.11.1, the two protection tests passed 50 times each and

@@ -14,6 +14,9 @@ For single-CPU Cortex-M3 MPU and RV32 PMP examples use
 covers user tasks, generation-checked ThreadPool restart, indexed notifications,
 stream triggers and ordered initialization.
 
+See [additional services](docs/services.rst) for PollSet, PoolQueue, interrupt
+routing, priority ceilings, preemption locks and static job restart.
+
 ## Start small
 
 To resume on another computer, follow [the Git setup instructions](GIT-START-HERE.txt)

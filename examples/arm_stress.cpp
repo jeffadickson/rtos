@@ -301,7 +301,7 @@ extern "C" void rtos_arm_stress_counter(uint64_t extended,uint32_t low){
 extern "C" [[noreturn]] void rtos_arm_fault(){fail("unexpected ARM exception/main return");}
 int main(){
     check(rtos::register_external_irq(2, peripheral, irq_masks), "register IRQ2");
-    check(rtos::register_external_irq(7, peripheral, irq_masks+1), "register IRQ7");
+    check(rtos::register_external_irq(7, peripheral, irq_masks+1, 3), "register IRQ7");
     check(!rtos::register_external_irq(2, peripheral, irq_masks), "duplicate IRQ");
     check(!rtos::register_external_irq(32, peripheral, irq_masks), "invalid IRQ");
     constexpr rtos::Entry entries[]{producer,producer,consumer,token_worker,token_worker,low_owner,high_waiter,cpu_load,coordinator};

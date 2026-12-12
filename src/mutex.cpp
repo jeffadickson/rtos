@@ -51,7 +51,7 @@ Result Mutex::lock(Tick timeout) {
     detail::Critical critical;
     auto* self = detail::calling_thread();
     if (!self || self->state != State::ready) return Result::context;
-    if (timeout > MaxWait) return Result::invalid;
+    if (invalid_policy_ || timeout > MaxWait) return Result::invalid;
     if (ceiling_ && self->priority > ceiling_) return Result::invalid;
     if (faulted_) return Result::owner_dead;
     if (owner_ == self) return Result::deadlock;
