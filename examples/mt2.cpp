@@ -23,9 +23,17 @@ mt_fast:
 )");
 #endif
 namespace {
-rtos::Thread workers[2];
-rtos::Stack<1024> stacks[2];
-volatile unsigned progress[2];
+#if defined(RTOS_MT3_FULL)
+// Fill every application bank. Shorter secondary workloads exercise
+// permanent task exits while two workers continue taking timer interrupts.
+constexpr unsigned count=RTOS_MT2_BANKS-1;
+rtos::Stack<512> stacks[count];
+#else
+constexpr unsigned count=2;
+rtos::Stack<1024> stacks[count];
+#endif
+rtos::Thread workers[count];
+volatile unsigned progress[count];
 void normal(void*) { mt_ack=mt_ack+1; }
 void run(void* argument) {
     const unsigned id=reinterpret_cast<uintptr_t>(argument);
@@ -33,7 +41,27 @@ void run(void* argument) {
     // Keep a live callee-saved value across yields and timer interrupts.
     register uint32_t live asm("s4")=expected;
     mt_ready=1;
-    for (unsigned i=1;i<=64;++i) {
+    for (unsigned i=1;i<=(id<2 ? 64u : 8u);++i) {
+#if RTOS_MT3_CHECK && !defined(RTOS_MT3_FULL)
+        // Force a priority inversion of the ready order while dispatch is
+        // deferred. No other worker may run until the final unlock. Vary
+        // both priority endpoints to exercise the full unsigned range.
+        if (i%16==3) {
+            rtos::PreemptLock outer;
+            const unsigned before=progress[1-id];
+            {
+                rtos::PreemptLock inner;
+                if (!outer.acquired() || !inner.acquired() ||
+                    !rtos::set_priority(workers[id],0)) { mt_done=0xbad; return; }
+                rtos::yield();
+            }
+            if (progress[1-id]!=before || rtos::sleep_for(1)) { mt_done=0xbad; return; }
+        }
+        if ((i%16==4 || i%16==5) && !rtos::set_priority(workers[id],i%16==4 ? 255 : 2)) {
+            mt_done=0xbad;
+            return;
+        }
+#endif
         expected=expected*33u+i;
         live=live*33u+i;
         asm volatile("" : "+r"(live));
@@ -43,13 +71,14 @@ void run(void* argument) {
         asm volatile("" : "+r"(live));
         if (live!=expected) { mt_done=0xbad; return; }
     }
-    // Publish completion only after both workers validated their final return.
+    // Publish completion only after all workers validated their final return.
     progress[id]=65;
-    if (progress[1-id]==65 && !mt_done) mt_done=0x600d;
+    for (unsigned peer=0;peer<count;++peer) if (progress[peer]!=65) return;
+    if (!mt_done) mt_done=0x600d;
 }
 }
 extern "C" int main() {
-    for (unsigned i=0;i<2;++i)
+    for (unsigned i=0;i<count;++i)
         if (!rtos::create(workers[i],run,reinterpret_cast<void*>(i),2,stacks[i])) return 1;
     (void)mt_fast_enabled; // Keep the same test control word in the RAM image.
     if (!rtos::register_external_irq(normal)) return 2;

@@ -15,3 +15,19 @@ Implementation in src/kernel.cpp, ports/riscue/rtos_port.hpp and
 ports/riscue/context_mt2.S. Verification in examples/mt2.cpp and the
 companion RISCue MT2-001 RTL bench. Evidence in docs/mt2.rst.
 <<<
+
+[REQUIREMENT]
+UID: NXR-MT3-001
+STATUS: Draft
+TITLE: Hardware selection with a software-owned ready set
+STATEMENT: >>>
+An opt-in privileged single-hart RV32IM simulation shall assign each
+permanent thread to its registration slot plus one and reserve the last
+resident bank for idle. Publish changes to effective priority before the
+ready mask. Preserve preemption locks and compare every hardware choice
+against the software scheduler in checked builds. Reuse a previous ready
+mask only for a pure yield when eligibility cannot change.
+Implementation in src/kernel.cpp and ports/riscue/mt3.hpp. Verification
+in examples/mt2.cpp and RISCue experiments/mt3 under MT3-001. Evidence
+in docs/mt2.rst.
+<<<

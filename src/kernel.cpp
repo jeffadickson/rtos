@@ -1,5 +1,8 @@
 #include "scheduler.hpp"
 #include "rtos_port.hpp"
+#if RTOS_MT3
+#include "mt3.hpp"
+#endif
 #include "rtos/detail/stack_watermark.hpp"
 #if RTOS_SYNC
 #include "rtos_sync.hpp"
@@ -1202,6 +1205,21 @@ extern "C" uint32_t* rtos_trap(uint32_t* frame, uint32_t cause) {
         reconcile_ready(*next); // A route may have fired during commit.
         if (next->state != rtos::State::ready) stop();
     }
+#elif RTOS_MT3
+    next = rtos::port::mt3_dispatch(registry(),local().current,rotate,
+                                    explicit_yield && !interrupt);
+#if RTOS_MT3_CHECK
+    // Simulation oracle only. It never selects or rewrites the hardware bank.
+    rtos::Thread* reference = nullptr;
+#if RTOS_SYNC
+    auto* incumbent = local().current;
+    if (incumbent && incumbent->state == rtos::State::ready && incumbent->preempt_depth)
+        reference = incumbent;
+    else
+#endif
+        reference = registry().pick(local().current,rotate);
+    if (reference!=next) stop();
+#endif
 #else
 #if RTOS_SYNC
     // IRQ processing and deadlines continue. A fault or exit always wins.
@@ -1232,7 +1250,7 @@ extern "C" uint32_t* rtos_trap(uint32_t* frame, uint32_t cause) {
     local().reschedule_pending = false;
     local().handling_interrupt = false;
 #endif
-#if RTOS_MT2_BANKS
+#if RTOS_MT2_BANKS && !RTOS_MT3
     // The kernel bank remains live through the C++ epilogue. Only mret
     // switches to this thread. ECALL advancement belongs to the hardware.
     rtos::port::select_bank(local().current->resident_bank);
