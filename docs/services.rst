@@ -624,6 +624,80 @@ improved completion under overcommit but had a higher unpinned
 median. Keep it opt-in. No upper bound, hardware qualification or
 repeat of the original 69-minute campaign is implied.
 
+Interrupt masking and the first protected tick, 2026-12-12
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+At daf5ce5, follow NXR-SIM-SMP-003 and NXR-SERVICE-009 with a
+disposable Clang 19.1.1 probe. In src/kernel.cpp, acquire runs after
+masking interrupts or entering a trap. Track each CPU's outermost
+acquisition through the matching release, including a synchronous
+reschedule inside a critical section. A blocked task's lifetime is
+not a CPU mask duration. Save request, grant, pre-release and
+post-release times on that CPU. In the next timer trap sample the
+clock before acquire, then read the saved interval while holding the
+gate. Copy both result rows under the gate before UART output.
+
+**Loaded test.** Repeat the four batch orders above once with these
+SMP-only images. Use Linux-local logs and the original timeout and
+deadline. All 128 CPU rows satisfied timestamp ordering, category
+counts and interval sum checks. Count timer entries at least ten
+local periods (10 ms) late. For each, check whether the deadline
+fell inside the most recent completed gate interval and whether
+the timer was already at least 10 ms overdue just before release.
+These columns overlap. The last column is the fraction of accumulated
+late-entry time spent waiting for that gate acquisition, clipping
+each interval to the deadline and converting to ms before pooling.
+
+=====  ======  =======  ======  ===========  =============  ==========
+Case   Passes  Traps    Late    Inside gate  Overdue by 10  Wait share
+=====  ======  =======  ======  ===========  =============  ==========
+A      16/16   18825    2033    1102         1755           60.52%
+B      16/16   29979    1080    345          746            29.45%
+C      16/16   25117    1406    450          1036           28.86%
+D      0/16    10595    3534    3060         3455           92.56%
+=====  ======  =======  ======  ===========  =============  ==========
+
+For example, in D round four on privileged ARM, CPU 0 reached the
+handler 87.886 ms late. Of that delay 87.793 ms overlapped an outer
+gate wait. The kernel masks interrupts throughout this acquisition.
+In B round four on protected RV32, CPU 0 reached the handler 130.720 ms
+late, but 121.015 ms had elapsed before the most recent request.
+An earlier interval or a delay outside the measured span is possible.
+Time while the host deschedules a vCPU is included. The post-release
+sample precedes actual IRQ restoration. These data neither measure
+continuous host execution nor attribute every delay to the gate.
+
+**Startup control.** Protected CPU 0 arms the timer before publishing
+the clock frequency to CPU 1. With IRQs masked, it then waits for
+both CPUs to install protection. Add the first arrival's lateness,
+the ordinal of the worst late tick and time in this barrier to each
+row. Repeat each protected ARM gate twice per shift using single-thread
+TCG on CPU 10 with icount shifts 3, 4 and 5, align off and sleep off.
+Instruction-count time removes dependence on host elapsed time but
+still reflects QEMU's choice of virtual CPU execution slices.
+
+At shifts 4 and 5 the worst late tick on CPU 0 was always the first.
+At shift 4 the assisted gate recorded 23.642 ms in the barrier and
+23.152 ms first-tick lateness. At shift 5 it recorded 22.034 and
+21.555 ms respectively. The default gate showed the same pattern.
+At shift 3 the first tick was less than 0.001 ms late on both gates.
+
+In a scratch variant, CPU 0 published the clock frequency first,
+waited for CPU 1 to finish protection and then started the timer.
+CPU 1 waited for shared clock initialization before arming its timer.
+CPU 0's first tick was at most 0.0016 ms late, but its wait before
+timer startup became 41.6 to 47.9 ms. Both versions passed 10/12.
+Both default shift-5 repeats still missed the deadline. A preliminary
+misplaced conditional prevented CPU 1 from starting in 12 trials.
+Those invalid runs were excluded and the corrected comparison checked
+for nonzero timer counts on both CPUs.
+
+Keep the production clock origin unchanged. Moving the barrier would
+exclude startup time and did not repair the service failure. Retain
+the assisted path as experimental. A full sequence of gate intervals
+paired with host scheduling events is needed to explain delays that
+precede the final request. No hardware latency bound follows.
+
 Protocol reuse trial
 ~~~~~~~~~~~~~~~~~~~~
 
