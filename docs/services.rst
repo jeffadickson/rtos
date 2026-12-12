@@ -425,6 +425,107 @@ functional data checks from timing failures. Before changing production
 locking, compare gate wait and hold times on a reserved two-vCPU host
 against the same binaries on a busy host.
 
+Default SMP gate under contention, 2026-12-12
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+NXR-SERVICE-009 and NXR-SIM-SMP-003 remain draft. At 7fb948d, the
+default FIFO lock can form a convoy. A CPU that has released the gate
+can immediately request another ticket. If the next owner is off the
+host CPU, the releasing CPU can spend its next execution window waiting
+behind it. Guest time continues to advance. The combined service test
+still checks 160 rounds per client against 7000 ticks and retains the
+ten-second process timeout.
+
+**Controlled comparison.** Use the dual I/O images from the replay
+in :doc:`multicore` with both gate settings. Run the two multi-threaded
+QEMU commands from the controls above concurrently, one per architecture,
+with user mode on. Alternate which affinity case runs first over four
+rounds. RV32 uses CPUs 4,5 in odd rounds and 6,7 in even rounds. ARM
+uses the same pair in the shared case and the opposite pair in the
+disjoint case. CPU affinity does not reserve capacity for the guests.
+Run default, assisted and diagnostic pairs in that order per case.
+
+=======================  ===========  =============  ==============
+Affinity                 Default      Assisted       Diagnostic
+=======================  ===========  =============  ==============
+Shared pair              0/8          8/8            0/8
+Disjoint pairs           6/8          8/8            6/8
+=======================  ===========  =============  ==============
+
+With no affinity restriction, launch both architectures and both user
+profiles together (four SMP guests, default QEMU acceleration). Run
+six batches per build, alternating assisted/default/diagnostic with the
+reverse order. The default passed 20/24. All four misses occurred in
+batch six with both clients making prior progress. The assisted build
+passed 24/24 and the diagnostic build passed 18/24. Batches overlapped
+other work on a 12-logical-CPU WSL host. These clustered observations
+are not independent failure-rate samples.
+
+**Diagnostic scope.** A disposable copy of the default source sampled
+the existing timer before reserving an outer ticket, after acquiring
+it, and just before advancing the serving word. Per CPU, accumulate
+acquisition minus request as wait and release sample minus acquisition
+as hold. When the prior release sample falls inside a wait, also sum
+the interval from that sample to acquisition. This last interval is
+part of wait. It includes unlock instructions, scheduling delays and
+observation overhead. It cannot establish exactly when the lock was
+free. Terminal UART samples of the peer can be in flight. Treat them
+as approximate telemetry. Timer reads themselves perturb the workload.
+
+Divide summed CPU times by the sum of the two first-request to
+last-acquisition intervals within each boot. Average those ratios
+equally across boots so ARM and RV32 timer units never mix. This
+measures elapsed guest time, including descheduling, not CPU utilization.
+
+============================  =======  ====================  =======
+Diagnostic boots              Wait     From release sample   Hold
+============================  =======  ====================  =======
+Shared pair, 8 misses         94.66%   46.04%                3.20%
+Disjoint pairs, 6 passes      39.61%   14.78%                16.67%
+Disjoint pairs, 2 misses      86.34%   40.54%                5.72%
+Unpinned, 18 passes           24.08%   7.82%                 16.33%
+Unpinned, 6 misses            82.62%   38.97%                6.23%
+============================  =======  ====================  =======
+
+A separate sequential diagnostic control repeated both architectures
+and both user settings three times. All 12 passed on CPUs 0,1 and all
+12 missed on CPU 0 alone. Some workload phases overlapped other runs.
+The per-boot measurements support expensive ticket handoff as a major
+contributor. They cannot assign a cause to every historical miss.
+
+**Changing the competing guests.** Restrict four concurrent two-vCPU
+guests to the same four host CPUs with ``timeout 10 taskset -c 4-7``
+before each QEMU command. Use two copies of each architecture. Enable
+user mode in odd rounds only. A preliminary mixed group (one copy per
+architecture per gate) passed 24/24 over six rounds. In a fresh run,
+compare all-default, mixed and all-assisted groups, rotating the first
+group each round in that order for six rounds. Wait for all four
+processes before starting the next group. The mixed group launches
+the assisted pair first. QEMU 8.2.2 used its default acceleration.
+
+========================  ======  ==================  =====================
+Group and measured gate   Passes  Mean wall seconds   Mean process CPU (s)
+========================  ======  ==================  =====================
+All default               0/24    7.361               7.176
+Mixed, default            12/12   2.933               2.892
+Mixed, assisted           12/12   2.339               1.439
+All assisted              24/24   2.296               1.453
+========================  ======  ==================  =====================
+
+GNU time measured the timeout command and child, including failed
+runs. Process CPU is user plus system seconds. These are different
+completion outcomes, so the table cannot establish a speedup. Of the
+24 default-only boots, 23 printed a deadline and NexRT FAIL. One
+protected ARM guest printed only the start of its deadline report
+before the external timeout. Its exact tick and progress are unknown.
+
+Changing the other pair's gate was enough for unchanged default
+guests to finish in this comparison. Do not use mixed batches alone
+to qualify the default path. Keep separate homogeneous workloads and
+record available CPU capacity. Keep the assisted gate opt-in pending
+a longer homogeneous comparison with normal and oversubscribed loads.
+This experiment covers simulated two-CPU systems only.
+
 Protocol reuse trial
 ~~~~~~~~~~~~~~~~~~~~
 
