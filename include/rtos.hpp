@@ -31,6 +31,9 @@ enum class State : uint8_t { unused, ready, sleeping, finished, blocked, quarant
 struct Thread {
     /// Saved frame belongs to the port; entry/argument are the application call.
     uint32_t* context{};
+#if RTOS_MT2_BANKS
+    uint8_t resident_bank{}; // immutable after boot, independent of ready order
+#endif
 #if RTOS_THREAD_POOL
     const void* pool{};
     size_t pool_extent{}; // Includes free-list metadata and alignment padding.

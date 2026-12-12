@@ -26,6 +26,7 @@ worst-case execution time, or hardware validation.
    architecture
    assembly-port
    hardware-scheduler
+   mt2
    formal-verification
    source-reference
    configuration

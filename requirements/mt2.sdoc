@@ -1,0 +1,17 @@
+[DOCUMENT]
+TITLE: Experimental RISCue resident contexts
+UID: NXR-MT2
+
+[REQUIREMENT]
+UID: NXR-MT2-001
+STATUS: Draft
+TITLE: Software-scheduled resident register banks
+STATEMENT: >>>
+The opt-in RV32IM simulation shall seed one bank per permanent thread plus
+idle, reuse the software scheduler with a private kernel stack, and select
+the incoming context without spilling the interrupted GPRs. It shall permit
+one isolated stackless external interrupt over the kernel.
+Implementation in src/kernel.cpp, ports/riscue/rtos_port.hpp and
+ports/riscue/context_mt2.S. Verification in examples/mt2.cpp and the
+companion RISCue MT2-001 RTL bench. Evidence in docs/mt2.rst.
+<<<

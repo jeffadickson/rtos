@@ -70,6 +70,21 @@ inline void enable_clic(unsigned id,uint8_t level) {
     asm volatile("fence iorw,iorw" ::: "memory");
 }
 #endif
+#if RTOS_MT2_BANKS
+/// Select a resident bank without modifying the executing register file.
+inline void select_bank(unsigned bank) {
+    asm volatile("csrw 0x7c0,%0" :: "r"(bank) : "memory");
+}
+/// Seed once during boot. PC is written last and publishes the bank.
+inline void seed_bank(unsigned bank, const uint32_t* f) {
+    unsigned capacity;
+    asm volatile("csrr %0,0x7c6" : "=r"(capacity));
+    if (capacity != RTOS_MT2_BANKS) halt();
+    select_bank(bank);
+    asm volatile("csrw 0x7c2,%0\ncsrw 0x7c3,%1\ncsrw 0x7c4,%2\ncsrw 0x7c1,%3"
+                 :: "r"(f[2]),"r"(f[3]),"r"(f[4]),"r"(f[32]) : "memory");
+}
+#endif
 /// Set the dedicated trap stack in mscratch and aligned direct mtvec.
 inline void install_vector() {
 #if RTOS_CPU_COUNT > 1

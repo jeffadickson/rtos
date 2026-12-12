@@ -528,6 +528,16 @@ bool register_budget_fault_hook(BudgetFaultHook hook) {
     local().clock_hz = hz;
     local().running = true;
     port::install_vector();
+#if RTOS_MT2_BANKS
+    // Consume the synthesized frames before the stacks become live. The
+    // hardware now owns the continuation, including the interrupted MIE.
+    for (unsigned i=0; i<=registry().count; ++i) {
+        auto& t = i==registry().count ? local().idle_thread : *registry().threads[i];
+        t.resident_bank = static_cast<uint8_t>(i==registry().count ? RTOS_MT2_BANKS : i+1);
+        port::seed_bank(t.resident_bank,t.context);
+        t.context = nullptr;
+    }
+#endif
 #if RTOS_USER_MODE && defined(__aarch64__)
     port::install_translation();
 #endif
@@ -1209,6 +1219,11 @@ extern "C" uint32_t* rtos_trap(uint32_t* frame, uint32_t cause) {
 #if RTOS_SYNC
     local().reschedule_pending = false;
     local().handling_interrupt = false;
+#endif
+#if RTOS_MT2_BANKS
+    // The kernel bank remains live through the C++ epilogue. Only mret
+    // switches to this thread. ECALL advancement belongs to the hardware.
+    rtos::port::select_bank(local().current->resident_bank);
 #endif
     auto* resume = local().current->context;
 #if RTOS_SMP

@@ -203,3 +203,18 @@ static_assert(RTOS_IRQ_LINES >= 1 && RTOS_IRQ_LINES <= 1024);
 static_assert(RTOS_CPU_COUNT == 1 && !RTOS_HW_SCHED && RTOS_IRQ_LINES > 16);
 static_assert((RTOS_CLIC_BASE & 3) == 0 && RTOS_CLIC_BASE <= UINT32_MAX - 4*RTOS_IRQ_LINES);
 #endif
+
+// Independent research port. Keep the retired active_tid ABI unreachable.
+#ifndef RTOS_MT2_BANKS
+#define RTOS_MT2_BANKS 0
+#endif
+#if RTOS_MT2_BANKS
+#if !defined(__riscv) || __riscv_xlen != 32
+#error MT2 requires RV32
+#endif
+static_assert(RTOS_MT2_BANKS==4 || RTOS_MT2_BANKS==8 || RTOS_MT2_BANKS==16 || RTOS_MT2_BANKS==32);
+static_assert(RTOS_MAX_THREADS+1<=RTOS_MT2_BANKS, "Reserve one bank for idle");
+static_assert(RTOS_CPU_COUNT==1 && !RTOS_HW_SCHED && !RTOS_HW_PROTECT &&
+              !RTOS_THREAD_POOL && !RTOS_CLIC_BASE && RTOS_IRQ_LINES==1,
+              "MT2 supports fixed privileged single-hart software scheduling");
+#endif

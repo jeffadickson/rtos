@@ -4,6 +4,19 @@ set_property(CACHE RTOS_CXX_STANDARD PROPERTY STRINGS AUTO 20 23 26)
 if(NOT RTOS_CXX_STANDARD MATCHES "^(AUTO|20|23|26)$")
   message(FATAL_ERROR "RTOS_CXX_STANDARD must be AUTO, 20, 23 or 26")
 endif()
+# Dedicated RTL simulation. The historical banked hardware scheduler
+# remains rejected. This experiment uses the software scheduler only.
+if(RTOS_TARGET_ID STREQUAL "riscue-mt2")
+  project(nexrt_mt2 NONE)
+  if(RTOS_RISCUE_BANKED OR RTOS_HW_SCHED OR RTOS_HW_PROTECT OR RTOS_SMP OR RTOS_USER_MODE)
+    message(FATAL_ERROR "MT2 is a fixed single-hart privileged software-scheduled simulation")
+  endif()
+  enable_testing()
+  set(RISCUE_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../RISCue" CACHE PATH "RISCue checkout")
+  set(NEXRT "${CMAKE_CURRENT_SOURCE_DIR}")
+  add_subdirectory("${RISCUE_ROOT}/experiments/mt2" mt2)
+  return()
+endif()
 # Standalone dual-core simulation uses Clang for both architectures. Keep
 # single-board catalogue validation and toolchains independent of this matrix.
 if(RTOS_TARGET_ID STREQUAL "qemu-virt-dual")
