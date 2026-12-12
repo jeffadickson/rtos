@@ -866,6 +866,8 @@ SystemInfo snapshot(ThreadInfo* output, size_t capacity) {
 #if RTOS_USER_MODE
         row.user = t.user;
         row.fault_cause = t.fault_cause;
+        row.fault_address = t.fault_address;
+        row.fault_address_valid = t.fault_address_valid;
 #endif
         row.name = t.name;
         row.state = t.state;
@@ -1028,7 +1030,12 @@ extern "C" uint32_t* rtos_trap(uint32_t* frame, uint32_t cause) {
     const bool user_fault = user && cause == 4;
 #endif
     if (user_fault) {
+        // Capture CPU-local evidence before clearing fault status or
+        // installing another thread's permissions. Publish under the gate.
         interrupted->fault_cause = cause;
+        interrupted->fault_address = 0;
+        interrupted->fault_address_valid =
+            rtos::port::user_fault_address(cause,interrupted->fault_address);
         interrupted->state = rtos::State::quarantined;
 #if defined(__arm__)
         *reinterpret_cast<volatile uint8_t*>(0xe000ed28) = 0xff; // W1C MemManage status
@@ -1234,7 +1241,14 @@ extern "C" uint32_t* rtos_trap(uint32_t* frame, uint32_t cause) {
     // A null peer is still booting and will select from this registry itself.
     const unsigned peer = rtos::cpu_id() ^ 1u;
     auto* remote = cpus[peer].current;
-    if (remote) {
+    // The peer cannot switch inside a preemption scope. Its outermost
+    // unlock always reschedules, including when a remote wake raced it.
+    // Avoid bouncing IPIs between two locked CPUs with ready waiters.
+    if (remote
+#if RTOS_SYNC
+        && !remote->preempt_depth
+#endif
+    ) {
         const auto* candidate = registry().pick(nullptr, false, peer);
         if (candidate && (remote == &cpus[peer].idle_thread ||
             Registry::priority(*candidate) > Registry::priority(*remote)))

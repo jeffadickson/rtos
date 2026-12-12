@@ -51,21 +51,58 @@ unsigned passes;
 unsigned migrated;
 unsigned done;
 unsigned seen;
-unsigned ipis;
+unsigned ipis, deferred_ipis, phase;
+constinit rtos::Thread holder;
+constinit rtos::Stack<2048> hold_stack;
+
+// Both participants have a real timer. Keep a broken handshake bounded.
+void await_phase(unsigned expected) {
+    const auto start = rtos::ticks();
+    while (__atomic_load_n(&phase,__ATOMIC_ACQUIRE) < expected)
+        if (rtos::ticks()-start > 500) finish(false);
+}
+void hold(void*) {
+    {
+        rtos::PreemptLock outer;
+        if (!outer.acquired()) finish(false);
+        {
+            rtos::PreemptLock inner;
+            if (!inner.acquired()) finish(false);
+            __atomic_store_n(&phase,1u,__ATOMIC_RELEASE);
+            await_phase(2);
+        }
+        // A ready high-priority waiter cannot run until outer unlock.
+        if (__atomic_load_n(&phase,__ATOMIC_ACQUIRE)!=2) finish(false);
+    }
+    if (__atomic_load_n(&phase,__ATOMIC_ACQUIRE)<3) finish(false);
+}
 constinit rtos::Thread listener, sender;
 constinit rtos::Stack<4096> listen_stack, send_stack;
 
 // Observe actual remote interrupt delivery, independent of periodic time slicing.
-void trace_event(uint64_t, uint16_t event, unsigned, uint32_t cause) {
-    if (event == rtos::trace::ev_irq_enter && (cause == 1 || cause == 0x80000003u))
+void trace_event(uint64_t, uint16_t event, unsigned cpu, uint32_t cause) {
+    if (event == rtos::trace::ev_irq_enter && (cause == 1 || cause == 0x80000003u)) {
+        if (cpu==1 && __atomic_load_n(&phase,__ATOMIC_ACQUIRE)==1)
+            __atomic_fetch_add(&deferred_ipis,1u,__ATOMIC_RELAXED);
         __atomic_fetch_add(&ipis, 1u, __ATOMIC_RELAXED);
+    }
 }
 void listen(void*) {
     uint32_t value{};
+    if (rtos::wait_notification(value,500)!=rtos::Result::ok || value!=17 ||
+        __atomic_load_n(&phase,__ATOMIC_ACQUIRE)!=2) finish(false);
+    __atomic_store_n(&phase,3u,__ATOMIC_RELEASE);
     if (rtos::wait_notification(value, 500) != rtos::Result::ok || value != 42 ||
         rtos::cpu_id() != 1) finish(false);
 }
 void send(void*) {
+    await_phase(1);
+    if (rtos::notify(listener,17)!=rtos::Result::ok) finish(false);
+    // Repeat scheduling decisions with a ready waiter pinned to CPU 1.
+    for (unsigned i=0;i<32;++i) rtos::yield();
+    if (__atomic_load_n(&deferred_ipis,__ATOMIC_RELAXED)) finish(false);
+    __atomic_store_n(&phase,2u,__ATOMIC_RELEASE);
+    await_phase(3);
 #if RTOS_THREAD_POOL
     exercise_pool();
 #endif
@@ -134,7 +171,8 @@ extern "C" [[noreturn]] void multicore_main(unsigned cpu) {
     if (cpu) rtos::start_secondary();
     if (!rtos::create(listener, listen, nullptr, 5, listen_stack) ||
         !rtos::create(sender, send, nullptr, 4, send_stack) ||
-        !rtos::set_affinity(listener, 2) || !rtos::set_affinity(sender, 1)) finish(false);
+        !rtos::create(holder,hold,nullptr,3,hold_stack) ||
+        !rtos::set_affinity(holder,2) || !rtos::set_affinity(listener, 2) || !rtos::set_affinity(sender, 1)) finish(false);
     for (unsigned i = 0; i < 3; ++i)
         if (!rtos::create(threads[i], worker, i == 0 ? &threads[0] : nullptr, 2, stacks[i])) finish(false);
     if (rtos::set_affinity(threads[0], 0) || rtos::set_affinity(threads[0], 4) ||

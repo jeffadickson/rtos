@@ -42,6 +42,9 @@ struct Thread {
 #if RTOS_USER_MODE
     bool user{};
     uint32_t fault_cause{};
+    // Diagnostic only. Some traps and implementations omit the address.
+    uintptr_t fault_address{};
+    bool fault_address_valid{};
 #if defined(__aarch64__)
     // The shared exception stack must be released before a user task migrates.
     alignas(16) uint32_t user_frame[68]{};
@@ -227,6 +230,9 @@ struct ThreadInfo {
 #if RTOS_USER_MODE
     bool user{};
     uint32_t fault_cause{};
+    // Diagnostic only. Some traps and implementations omit the address.
+    uintptr_t fault_address{};
+    bool fault_address_valid{};
 #endif
     const char* name{};
     State state{};

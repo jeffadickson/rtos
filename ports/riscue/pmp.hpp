@@ -69,6 +69,17 @@ bool lock_guards(const Scheduler& registry, const Thread& idle, uintptr_t peer_i
 }
 #if RTOS_USER_MODE
 extern "C" char _user_start[];
+/// Only memory exceptions carry an address here. Some RV32 implementations
+/// report zero for mtval, so treat zero conservatively as unavailable.
+inline bool user_fault_address(uint32_t cause, uintptr_t& out) {
+    if (cause!=0 && cause!=1 && cause!=4 && cause!=5 && cause!=6 && cause!=7)
+        return false;
+    uintptr_t value;
+    asm volatile("csrr %0,mtval" : "=r"(value) :: "memory");
+    if (!value) return false;
+    out=value;
+    return true;
+}
 inline bool user_window(const Thread& t) {
     // Revoke before changing the dynamic pair. Never rewrite a locked entry.
     if (!pmp_config(3,0)) return false;

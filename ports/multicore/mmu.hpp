@@ -40,6 +40,16 @@ inline void install_translation() {
     asm volatile("mrs %0,sctlr_el1" : "=r"(sctlr));
     asm volatile("msr sctlr_el1,%0\nisb" :: "r"(sctlr | 0x1005ul) : "memory");
 }
+/// The lower-EL vector groups synchronous faults under cause 4. Publish
+/// FAR only for instruction/data aborts with a valid address.
+inline bool user_fault_address(uint32_t, uintptr_t& out) {
+    uint64_t syndrome;
+    asm volatile("mrs %0,esr_el1" : "=r"(syndrome) :: "memory");
+    const unsigned ec=(syndrome>>26)&63u;
+    if ((ec!=0x20 && ec!=0x24) || (syndrome & (1u<<10))) return false;
+    asm volatile("mrs %0,far_el1" : "=r"(out) :: "memory");
+    return true;
+}
 inline bool user_window(const Thread& thread) {
     auto& t = tables[cpu_id()];
     const uintptr_t next = thread.user ? thread.stack_begin+4096 : 0;

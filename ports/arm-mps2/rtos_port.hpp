@@ -113,6 +113,14 @@ inline void configure_protection(uintptr_t stack_begin, size_t stack_bytes){
 }
 #if RTOS_USER_MODE
 extern "C" char _user_start[];
+/// Read MMFAR before the kernel clears the sticky MemManage status.
+/// Require a valid data violation rather than returning a stale address.
+inline bool user_fault_address(uint32_t, uintptr_t& out) {
+    const auto status=*reinterpret_cast<volatile uint8_t*>(0xe000ed28);
+    if ((status & 0x82u)!=0x82u) return false;
+    out=*reinterpret_cast<volatile uint32_t*>(0xe000ed34);
+    return true;
+}
 /// MPU priority increases with region number. The privileged background
 /// stays available for handlers. Region 2 overrides the stack bottom.
 inline bool user_window(const Thread& t) {

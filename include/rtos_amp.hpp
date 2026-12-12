@@ -63,6 +63,8 @@ struct AmpChannel {
     static_assert(Capacity >= size_t{2} && (Capacity & (Capacity - size_t{1})) == size_t{0},
                   "AmpChannel Capacity must be a power of two >= 2");
 
+    static_assert(Capacity <= UINT32_MAX, "Counters must represent a full ring");
+
     static constexpr uint32_t mask = static_cast<uint32_t>(Capacity - size_t{1});
 
     alignas(32) uint32_t head{0};    // Owned exclusively by producer
@@ -96,27 +98,40 @@ struct AmpChannel {
     bool receive(T& out) {
         const uint32_t t = internal::load_relaxed(&tail);
         const uint32_t h = internal::load_acquire(&head);
-        if (h == t) return false;
+        // A reset mismatch or damaged index must not expose stale data.
+        // Modular subtraction still accepts a legitimate counter rollover.
+        const uint32_t used = h - t;
+        if (!used || used > Capacity) return false;
         out = slots[t & mask];
         internal::store_release(&tail, t + 1u);
         return true;
     }
 
-    /// Number of messages currently queued for the consumer.
-    uint32_t available() const {
+    /// Read a single endpoint snapshot. An impossible distance blocks
+    /// both directions until the owner restores consistent shared state.
+    /// This check cannot distinguish reset epochs with plausible distances.
+    bool occupancy(uint32_t& used) const {
         const uint32_t h = internal::load_acquire(&head);
         const uint32_t t = internal::load_acquire(&tail);
-        return static_cast<uint32_t>(h - t);
+        if (h - t > Capacity) return false;
+        used = h - t;
+        return true;
+    }
+
+    /// Number of readable messages. A rejected snapshot has none.
+    uint32_t available() const {
+        uint32_t used;
+        return occupancy(used) ? used : 0u;
     }
 
     /// Number of free message slots remaining for the producer.
     uint32_t free_slots() const {
-        const uint32_t used = available();
-        return used >= Capacity ? 0u : static_cast<uint32_t>(Capacity) - used;
+        uint32_t used;
+        return occupancy(used) ? static_cast<uint32_t>(Capacity) - used : 0u;
     }
 
     bool is_empty() const { return available() == 0; }
-    bool is_full() const { return available() >= Capacity; }
+    bool is_full() const { return free_slots() == 0; }
     uint32_t dropped_count() const { return internal::load_relaxed(&dropped); }
 };
 

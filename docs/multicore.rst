@@ -72,8 +72,8 @@ configured time slices. Re-read cpu_id after preemption. Snapshots mark
 both running tasks and include local idle. Peer runtime may lag until
 its next accounting event. Remote live stack scans are refused.
 
-Simulation excludes flight, hardware scheduling, protection and tickless
-idle. General peripheral routing on virt, noncoherent caches, CPU hotplug,
+Simulation excludes flight, hardware scheduling and tickless idle.
+The optional protected configuration is documented in :doc:`portable`. General peripheral routing on virt, noncoherent caches, CPU hotplug,
 heterogeneous cores, board qualification and worst-case latency remain open
 under NXR-109. Selection and wait scans remain linear. The separate MPS2
 port accepts NVIC inputs 0..31 at priority 0x80. RISCue has one machine
@@ -263,3 +263,65 @@ Set ARM_LIBGCC to the absolute path of its thumb/v7-m/nofp/libgcc.a.
      timeout 20 qemu-system-arm -M mps2-an385 -display none -monitor none -serial none \
        -semihosting -icount shift=$n,align=off,sleep=off -kernel "$out/stress.elf" || exit 1
    done
+
+Remote wakeups, mailbox consistency and fault records
+-----------------------------------------------------
+
+* NXR-SIM-SMP-002. A peer holding a PreemptLock cannot dispatch a new
+  waiter. Under the scheduler gate, suppress the reschedule IPI until
+  the outer unlock's unconditional scheduling decision. The waiter stays
+  ready. This does not suppress timers or change IRQ masking. The SMP
+  example pins a listener behind two nested locks, notifies from CPU 0,
+  yields 32 times, checks for redundant IPIs and verifies delivery on
+  outer unlock. A second notification exercises the unlocked path.
+* NXR-SIM-AMP-002. A modular distance outside [0, capacity] invalidates
+  the queue snapshot. ``occupancy(count)`` returns false without changing
+  count. Neither endpoint can make progress, so both ``is_empty()`` and
+  ``is_full()`` are true. Only reset with both endpoints quiescent. Valid
+  distances cannot detect all resets, overwritten payloads or ABA reuse.
+* NXR-SIM-FAULT-001. Rebuild all consumers of Thread and ThreadInfo when
+  user mode is enabled. Read ``fault_address`` only if ``fault_address_valid``
+  is true. RV32 treats zero mtval as unavailable, even at address zero.
+  ARM reads the fault register before clearing status or switching tasks.
+  Addresses are diagnostics for the trusted observer. Quarantined user
+  tasks stay stopped. No application restart is inferred from quarantine.
+
+Reproduction and evidence
+~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Based on b143598 with the changes described here. Ubuntu WSL, Clang/LLVM
+19.1.1 and QEMU 8.2.2. Use the existing host and dual commands above,
+the guards and dualpool commands in :doc:`protection` and two separate
+protected dual builds from :doc:`portable` with C++20 and C++26.
+Run each of the five QEMU build directories as follows.
+
+.. code-block:: bash
+
+   test -d "$build" || exit 1
+   cmake --build "$build" -j4
+   ctest --test-dir "$build" -j4 --repeat until-fail:25 --output-on-failure
+
+All 54 host tests passed. Each of the four dual profiles passed 100
+executions and the guards profile passed 50. Static ELF audits passed on
+26 images. Dual protection checks two survivors, four denied store
+addresses and two undefined instructions without a valid address. Single
+CPU tests also verify denied reads. No physical board or target coverage.
+
+The original code failed both SMP examples and accepted a stale slot
+with head minus tail equal to nine in an eight-slot ring. The host
+mailbox test now checks 4096 malformed distances (mt19937 seed 0xA4C012)
+and a full ring starting at UINT32_MAX minus three. Four mutations in
+disposable builds were caught. Removing the receive bound or rejecting
+exact capacity failed elf_loader_amp. Ignoring peer preempt_depth failed
+both SMP images. Forcing fault address validity false failed both
+protected AMP images. LLVM host line / branch coverage for rtos_amp.hpp
+in elf_loader_amp was 61/61 and 14/14. scheduler.hpp in smp_selection
+was 62/124 and 51/66. That fixture does not execute target IPIs.
+
+LF SHA-256 of the tested source files
+
+.. code-block:: text
+
+   05cd1982a2938bed5dac041d3311a5f67d0323fc2d3ce8bfd05039b62d744474  include/rtos_amp.hpp
+   8e638e8935b160421a510e8ef642161f94dbeb083416aa4177bc2a1ef7995394  src/kernel.cpp
+   5eafbccab17f8c0804138366aa1a43f99eea9bb65d8ecb10b0bc9fb704dfc2f5  examples/isolated_dual.cpp

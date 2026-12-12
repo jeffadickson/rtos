@@ -100,6 +100,9 @@ void monitor(void*) {
     check(tasks[0].state == State::finished && sentinel == 0x11223344);
     for (unsigned i=1; i<4; ++i) {
         check(tasks[i].state == State::quarantined);
+        const uintptr_t expected = i==3 ? reinterpret_cast<uintptr_t>(&private_stacks[0].words[64])
+                                        : reinterpret_cast<uintptr_t>(&sentinel);
+        check(tasks[i].fault_address_valid && tasks[i].fault_address==expected);
 #if defined(__riscv)
         check(tasks[i].fault_cause == (i == 2 ? 5u : 7u));
 #else

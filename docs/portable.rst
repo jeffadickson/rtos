@@ -35,7 +35,10 @@ NXR-DUAL-USER-001
 ``examples/isolated_dual.cpp`` exercises both schedulers. Each SMP CPU
 runs pinned users. Each AMP kernel runs its own set and reports completion.
 Two normal tasks must finish and four forbidden stores to kernel data or a
-peer stack must quarantine the writers. The supervisor checks a sentinel.
+peer stack must quarantine the writers. Two additional tasks execute an
+undefined instruction. The supervisor checks a sentinel and verifies
+the saved store addresses and absence of stale addresses on other faults.
+See :doc:`multicore` for the expanded test results.
 
 AArch64 uses per-CPU EL1 tables with local translation invalidation on
 permission changes. EL0 sees shared RX code and the upper 4 KiB of an

@@ -67,3 +67,37 @@ RELA table regardless of record order. Derived from NXR-146 and NXR-147.
 Implementation in src/elf_loader.cpp. Verification in tests/elf_loader_amp.cpp
 and tests/parsers_fuzz.cpp. Evidence in docs/multicore.rst.
 <<<
+
+[REQUIREMENT]
+UID: NXR-SIM-SMP-002
+STATUS: Draft
+TITLE: Remote wakeup during preemption suppression
+STATEMENT: >>>
+A ready waiter on a peer holding a preemption lock shall remain eligible
+without redundant reschedule interrupts. The outermost release shall
+reconsider priority. See src/kernel.cpp and examples/multicore.cpp.
+Verification evidence in docs/multicore.rst.
+<<<
+
+[REQUIREMENT]
+UID: NXR-SIM-AMP-002
+STATUS: Draft
+TITLE: Detect impossible SPSC occupancy
+STATEMENT: >>>
+A modular head minus tail distance exceeding capacity shall prevent
+dequeue without changing the destination or tail. Valid rollover shall
+preserve FIFO order. See include/rtos_amp.hpp and tests/elf_loader_amp.cpp.
+Verification evidence in docs/multicore.rst.
+<<<
+
+[REQUIREMENT]
+UID: NXR-SIM-FAULT-001
+STATUS: Draft
+TITLE: Per-thread user fault diagnostics
+STATEMENT: >>>
+The monitor shall save available memory fault addresses at quarantine and
+distinguish missing addresses in trusted snapshots. See src/kernel.cpp,
+ports/riscue/pmp.hpp, ports/multicore/mmu.hpp, ports/arm-mps2/rtos_port.hpp,
+examples/protection.cpp and examples/isolated_dual.cpp.
+Verification evidence in docs/multicore.rst.
+<<<

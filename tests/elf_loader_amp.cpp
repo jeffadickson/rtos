@@ -6,6 +6,7 @@
 #include "rtos_elf_loader.hpp"
 
 #include <cassert>
+#include <random>
 #include <cstdio>
 #include <cstring>
 #include <vector>
@@ -428,6 +429,27 @@ void test_amp_channel() {
     assert(ch.is_empty());
     ch.reset();
     assert(ch.dropped_count() == 0u);
+
+    // A live ring never has more outstanding items than physical slots.
+    // Malformed producer state must not deliver an old slot or move tail.
+    std::mt19937 rng(0xA4C012u);
+    for (unsigned trial=0; trial<4096; ++trial) {
+        const uint32_t base = trial ? rng() : UINT32_MAX-3;
+        const uint32_t span = trial ? 9u + rng()%(UINT32_MAX-8u) : 9;
+        ch.tail=base;
+        ch.head=base+span;
+        pkt={123,456};
+        assert(!ch.receive(pkt) && pkt.seq==123 && pkt.payload==456 && ch.tail==base);
+        assert(!ch.send({1,2}) && ch.head==base+span);
+        uint32_t count=11;
+        assert(!ch.occupancy(count) && count==11 && ch.is_empty() && ch.is_full());
+        assert(ch.available()==0 && ch.free_slots()==0);
+    }
+    // A legitimate full ring can span the uint32_t rollover.
+    ch.head=ch.tail=UINT32_MAX-3;
+    for (unsigned i=0;i<8;++i) assert(ch.send({i,0}));
+    for (unsigned i=0;i<8;++i) assert(ch.receive(pkt) && pkt.seq==i);
+    assert(ch.is_empty() && ch.tail==4);
 }
 
 } // namespace
