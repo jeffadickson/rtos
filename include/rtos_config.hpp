@@ -158,6 +158,10 @@ static_assert(RTOS_AMP == 0 || RTOS_AMP == 1);
 #ifndef RTOS_USER_MODE
 #define RTOS_USER_MODE 0
 #endif
+#ifndef RTOS_USER_IO
+#define RTOS_USER_IO 0
+#endif
+static_assert(!RTOS_USER_IO || RTOS_USER_MODE, "Scalar user I/O requires user mode");
 #ifndef RTOS_CPU_COUNT
 #define RTOS_CPU_COUNT 1
 #endif

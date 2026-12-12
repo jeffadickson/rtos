@@ -36,3 +36,43 @@ Implementation in src/kernel.cpp, src/mutex.cpp and include/rtos_irq.hpp.
 Verification in tests/lifecycle.cpp, tests/services.cpp, examples/arm_stress.cpp
 and examples/protection.cpp. Evidence and gaps in docs/services.rst.
 <<<
+
+[REQUIREMENT]
+UID: NXR-SERVICE-006
+STATUS: Draft
+TITLE: Serialized journal access and recovery
+STATEMENT: >>>
+Optional storage workers shall serialize JournalFs access, enforce per-client
+read and modify grants, copy requests, bound admission, and separate stale
+completions from new client incarnations. Recovery shall remount without
+formatting or blind write replay. The protected example shall derive file
+access from the caller and accept only scalar values.
+Implementation in include/rtos_io_services.hpp, include/rtos_user.hpp,
+src/kernel.cpp and examples/io_stress.cpp. Verification in tests/io_services.cpp,
+examples/io_stress.cpp and docs/services.rst.
+<<<
+
+[REQUIREMENT]
+UID: NXR-SERVICE-007
+STATUS: Draft
+TITLE: Single-owner Ethernet and DMA staging
+STATEMENT: >>>
+One network worker shall service bounded receive batches and fair transmit
+slots, report backpressure and require stop before MAC recovery. Staging
+buffers shall remain isolated until matching completion or confirmed stop.
+Implementation in include/rtos_io_services.hpp and include/rtos_io_dma.hpp.
+Verification in tests/io_services.cpp, examples/io_stress.cpp,
+tests/lwip/trial.cpp and docs/services.rst.
+<<<
+
+[REQUIREMENT]
+UID: NXR-SERVICE-008
+STATUS: Draft
+TITLE: Shared AMP device access
+STATEMENT: >>>
+The owner image shall assign remote access rights, accept copied requests
+over AmpLink and isolate old completions across client reconnects.
+Implementation in include/rtos_io_amp.hpp and examples/io_stress.cpp.
+Verification in tests/io_services.cpp, examples/io_stress.cpp and
+docs/services.rst. See also NXR-SIM-AMP-003.
+<<<

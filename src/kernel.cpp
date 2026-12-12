@@ -970,6 +970,11 @@ bool user_call(rtos::Thread& t, uint32_t* frame) {
         result = 0;
         return true;
     case 3: t.state = rtos::State::finished; return true;
+#if RTOS_USER_IO
+    case 4: case 5: case 6:
+        result=rtos::user_io_request(t,static_cast<rtos::UserIo>(result),argument);
+        return false;
+#endif
     default: result = UINT32_MAX; return false;
     }
 }

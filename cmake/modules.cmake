@@ -27,6 +27,13 @@ if(RTOS_STORAGE)
   add_library(nexrt::storage ALIAS rtos_storage)
 endif()
 
+# Services are header-only. No tasks, queues or buffers exist until instantiated.
+if(TARGET rtos_storage AND TARGET rtos_ethernet)
+  add_library(rtos_io_services INTERFACE)
+  target_link_libraries(rtos_io_services INTERFACE rtos_storage rtos_ethernet)
+  add_library(nexrt::io_services ALIAS rtos_io_services)
+endif()
+
 if(RTOS_MONITOR)
   add_library(rtos_monitor STATIC src/monitor.cpp)
   target_link_libraries(rtos_monitor PUBLIC rtos_options)

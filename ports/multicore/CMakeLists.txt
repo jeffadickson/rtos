@@ -34,6 +34,13 @@ if(NOT RTOS_NOTIFY_SLOTS MATCHES "^[1-4]$")
   message(FATAL_ERROR "Choose 1..4 notification slots")
 endif()
 set(app "" CACHE FILEPATH "Optional application defining multicore_main")
+option(RTOS_IO_STRESS "Run combined JournalFs and Ethernet services on simulated devices" OFF)
+if(RTOS_IO_STRESS)
+  if(app)
+    message(FATAL_ERROR "RTOS_IO_STRESS supplies its own application")
+  endif()
+  set(app "${root}/examples/io_stress.cpp")
+endif()
 if(NOT app)
   set(app "${root}/examples/multicore.cpp")
   if(RTOS_USER_MODE)
@@ -68,6 +75,9 @@ foreach(arch IN ITEMS arm rv)
     set(name ${arch}-${mode})
     set(sources ${arch}.S ${root}/src/kernel.cpp ${root}/src/memory.cpp
         ${root}/src/sync.cpp ${root}/src/mutex.cpp ${app} ${extra})
+    if(RTOS_IO_STRESS)
+      list(APPEND sources ${root}/src/storage.cpp ${root}/src/ethernet.cpp)
+    endif()
     set(load_peer)
     set(images primary)
     if(mode STREQUAL amp)
@@ -82,12 +92,17 @@ foreach(arch IN ITEMS arm rv)
         set(name ${name}-peer)
         set(origin ${peer})
       endif()
+      # Only the remote client restarts. The device owner keeps its state.
+      if(RTOS_IO_STRESS AND mode STREQUAL amp AND image STREQUAL secondary AND NOT RTOS_USER_MODE)
+        set(warm_boot 1)
+      endif()
       list(APPEND outputs ${name}.elf ${name}.bin)
       add_custom_command(OUTPUT ${name}.elf ${name}.bin
       COMMAND ${CLANG} ${flags} --ld-path=${LLD} -O2 -g -ffreestanding -nostdlib
         -fno-exceptions -fno-rtti -fno-unwind-tables -fno-asynchronous-unwind-tables
         -Wall -Wextra -Werror -std=c++${RTOS_CXX_STANDARD} -DRTOS_THREAD_POOL=$<BOOL:${RTOS_THREAD_POOL}> -DRTOS_NOTIFY_SLOTS=${RTOS_NOTIFY_SLOTS} -DRTOS_TRACE=1 -DRTOS_SYNC=1 -DRTOS_CPU_COUNT=2
         -DRTOS_USER_MODE=$<BOOL:${RTOS_USER_MODE}> -DRTOS_HW_PROTECT=$<BOOL:${RTOS_USER_MODE}>
+        -DRTOS_USER_IO=$<AND:$<BOOL:${RTOS_IO_STRESS}>,$<BOOL:${RTOS_USER_MODE}>>
         -DSECONDARY=$<STREQUAL:${image},secondary> -DRTOS_AMP_WARM_BOOT=${warm_boot}
         -DRTOS_SMP=$<STREQUAL:${mode},smp> -DRTOS_AMP=$<STREQUAL:${mode},amp>
         -I. -I${root}/include -I${root}/src ${sources}
