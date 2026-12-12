@@ -574,6 +574,9 @@ bool register_budget_fault_hook(BudgetFaultHook hook) {
     local().deadline = now + local().period;
     arm();
     port::enable_timer();
+#if RTOS_SMP && RTOS_SMP_PARK
+    gate.enable_wait(cpu_id());
+#endif
     for (unsigned line = 0; line < irq_count; ++line) {
         if (!local().irq[line].handler) continue;
 #ifdef RTOS_NVIC_LINES

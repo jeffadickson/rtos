@@ -33,9 +33,16 @@ struct GateBell {
         return saved;
     }
     static void wait() { asm volatile("wfi" ::: "memory"); }
+    // A real MSIP remains asserted until its handler acquires the gate.
+    // Do not issue a second, potentially late, wake behind that handler.
+    static bool needs_signal() { return !reschedule_pending[cpu_id() ^ 1u]; }
+    static bool pending() {
+        asm volatile("fence r,i" ::: "memory");
+        return reinterpret_cast<volatile uint32_t*>(0x02000000)[cpu_id()] & 1u;
+    }
     static void signal() {
+        asm volatile("fence rw,ow" ::: "memory");
         reinterpret_cast<volatile uint32_t*>(0x02000000)[cpu_id() ^ 1u] = 1;
-        asm volatile("fence ow,rw" ::: "memory");
     }
     static void finish(unsigned saved) {
         if (!reschedule_pending[cpu_id()]) ack_ipi();
@@ -110,9 +117,14 @@ struct GateBell {
         return saved;
     }
     static void wait() { asm volatile("wfi" ::: "memory"); }
+    static bool needs_signal() { return true; }
+    static bool pending() {
+        // Read the banked SGI 2 pending-source byte before acknowledging it.
+        return (reg(0x08000f20) & (0xffu << 16)) != 0;
+    }
     static void signal() {
-        reg(0x08000f00) = (1u << (16 + (cpu_id() ^ 1u))) | 2u;
         asm volatile("dsb sy" ::: "memory");
+        reg(0x08000f00) = (1u << (16 + (cpu_id() ^ 1u))) | 2u;
     }
     static void finish(unsigned saved) {
         // Clear only SGI 2 (GICD_CPENDSGIR0), preserving reschedule SGI 1.

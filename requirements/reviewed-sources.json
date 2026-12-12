@@ -86,7 +86,7 @@
   "site/how-it-works.template.html": "a98a485aa8b5140863714692f202e3db8982c5ce3baa2bb17fd3d2f28dd2ca88",
   "src/dma.cpp": "453ca6283cbca2ebc4619f080513c45ea77d1b346515da1586fae510014dd00f",
   "src/ethernet.cpp": "5c9e9f5a005a2afec0ebd135fb05ea97b215bbb22b14f46df2dca1d3ba57445a",
-  "src/kernel.cpp": "638ef83810b5546eefb3c5eb41292ce39b251041c42eb6c6e5fc28fd803bdf01",
+  "src/kernel.cpp": "8f289a5c9d114fd7261fbf20ec1980f0248e59c664b9a9ef37a25a82da394661",
   "src/log.cpp": "b43454f3a06fe05476c96949d94242ce21a2ba19b1ce404e865bdc126400945e",
   "src/memory.cpp": "10fe29680c8f1bf9b7f6b2217c915563bd767d63c5105fd97d79d0825330dc53",
   "src/mutex.cpp": "cb6e4ceff9ec7c7b274bb2d58179fb0679f30208945db30f3d940aaa36eb4af0",

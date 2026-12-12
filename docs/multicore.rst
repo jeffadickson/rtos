@@ -475,18 +475,24 @@ external interrupt source or an independent reset of the lock owner.
 **Protocol.** The existing depth counter keeps nested entries local.
 The outer entry reserves a ticket with an acquire-release operation
 to order successive reservations even across wrap. The serving word
-has a 31-bit ticket and one parked bit. After 32 short probes the
+has a 31-bit ticket and one parked bit. Each CPU publishes its own
+readiness bit after local interrupt setup. Until both bits are set,
+contenders poll on the original ticket. After 32 short probes with
+both wake paths ready, the
 only possible waiter marks the serving word with a strong compare
 and exchange. If release wins, the failed operation acquires the
-published ticket. Otherwise the owner must assert a level interrupt
-before publishing the next ticket. The waiting CPU rechecks ownership
-after every wake. It clears the wake source after acquiring ownership.
+published ticket. Otherwise the owner checks under the gate whether a
+new interrupt is needed, publishes the next ticket and then signals
+if needed. The sender cannot touch protected state after publication.
+A parked CPU waits for both ownership and a pending level. This keeps
+a delayed write from arriving after the receiver has cleared the source.
 The peer might already have requeued, so both ownership comparisons
 ignore the parked bit. Only the ticket grants access.
 
 RV32 temporarily enables only MSIE in mie during the wait. Global
 interrupts stay masked. A gate-protected flag preserves a real MSIP
-reschedule until the trap acknowledges it. AArch64 reserves GICv2
+reschedule until the trap acknowledges it. That level also satisfies
+the wait, so the sender skips a duplicate write. AArch64 reserves GICv2
 SGI 2 above SGI 1 and timer PPI 30. It temporarily lowers the priority
 mask, clears only the SGI 2 source byte and restores the mask. This
 allows a wait inside an active timer handler. IRQ masking and normal
@@ -518,7 +524,7 @@ deadline failures are expected to fail CTest visibly.
      done
    done
 
-**Evidence, 2026-12-12.** Baseline 299e210. The first implementation
+**Initial evidence at 6ed14c2, 2026-12-12.** Baseline 299e210. The first implementation
 could hang if a peer requeued immediately. QEMU showed next ticket
 0x2a and serving 0x80000028 with CPU 0 waiting for 0x28. Ignoring the
 waiter bit in the ownership tests fixed that prototype race.
@@ -578,7 +584,7 @@ The assisted path was slower for both SMP workloads. Identical AMP
 images also show variation. Keep the default gate for ordinary runs.
 This shorter sample cannot establish a change in rare failure rates.
 
-**Remaining risk.** With both virtual CPUs pinned to one host CPU
+**Initial limitations.** With both virtual CPUs pinned to one host CPU
 and no icount, all four single-thread TCG runs passed with the new
 gate. All four multi-thread TCG runs still missed the deadline
 (ticks 7009 through 7370). The previous default failed all eight.
@@ -586,3 +592,108 @@ The host workload differed between those controls. The new gate
 does not guarantee progress within seven seconds on an overcommitted
 host. Keep SMP timing open. This experiment does not repeat the
 original 69-minute duration.
+
+Handoff and startup corrections, 2026-12-12
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+With the images from 6ed14c2 and both QEMU threads restricted to CPU 0,
+all eight multi-threaded SMP controls missed the guest deadline (two
+architectures, two user settings and two gate settings). Changing the
+timer retry interval alone still missed all four assisted cases and
+was discarded. A temporary RV32 privileged build counted 13152484
+returns from WFI across 1209 registrations before failure. The old
+owner could be descheduled on interrupt injection while the receiver
+kept returning from WFI on the pending interrupt without a grant.
+A host test pauses the sender at injection until the receiver finishes.
+The old order timed out. Granting first removes this dependency.
+Real pending scheduler interrupts can still wake WFI repeatedly.
+
+A separate stock ARM SMP timeout occurred during secondary startup.
+Repeated QEMU monitor samples showed serving 0x800004e6 and next
+0x4e8. CPU 1 had the grant but was asleep in register_hooks with a
+saved GIC priority mask of zero. CPU 0 waited behind it in the timer
+trap. The new readiness check prevents either CPU from parking then.
+Both defects were in the experimental path. These observations cannot
+explain every miss on the original spin path.
+
+**Regression scope.** Use the build recipe above with parking enabled.
+For this run the icount repeats used -j2. The combined screen passed
+20/20 and the additional serialized TCG runs passed 60/60. The static
+symbol audit passed on all 12 ELFs. With both I/O and contention options
+off, the stock examples passed 8/8. For each user setting run
+``ctest --test-dir "$b" -R smp -j2 --repeat until-fail:20 -V``
+(80/80 boots combined). The privileged build also passed 50/50 with
+``-R '^arm-smp$' -j1 -V --repeat until-fail:50``.
+
+For the constrained service replay, run this pair ten times for each
+user setting, using the I/O build directory as b. Run sequentially.
+
+.. code-block:: bash
+
+   p="$b/ports/multicore"
+   test -d "$p" || exit 1
+   common=(-accel tcg,thread=multi -smp 2 -nic none -display none -monitor none -serial stdio)
+   timeout 10 taskset -c 0 qemu-system-riscv32 -M virt -bios none \
+     -kernel "$p/rv-smp.elf" "${common[@]}" || exit 1
+   timeout 10 taskset -c 0 qemu-system-aarch64 -M virt,gic-version=2 \
+     -cpu cortex-a53 -semihosting -kernel "$p/arm-smp.bin" "${common[@]}" || exit 1
+
+All 40 produced NexRT PASS with exit zero. Maximum elapsed seconds
+for privileged and protected images were 1.406 and 0.944 on AArch64,
+2.653 and 3.534 on RV32. The workload, guest deadline and external
+timeout were unchanged. A separate instrumented ARM run on two host
+CPUs hit the external timeout during development. Its cause remains
+unknown. Instrumentation changes scheduling.
+
+**Host verification.** In a clean scratch copy with src and tests:
+
+.. code-block:: bash
+
+   test -d src && test -d tests || exit 1
+   clang++-19 -std=c++20 -O2 -pthread -Wall -Wextra -Werror -Isrc \
+     -fprofile-instr-generate -fcoverage-mapping tests/dual_gate.cpp -o unit
+   LLVM_PROFILE_FILE=unit.raw timeout 20 ./unit
+   llvm-profdata-19 merge -sparse unit.raw -o unit.prof
+   llvm-cov-19 report ./unit -instr-profile=unit.prof
+
+Clang coverage of src/dual_gate.hpp reached 31/31 lines and 18/18
+branches. Guest MMIO and kernel coverage were unmeasured. The test
+uses the two seeds above, 2000 early entries, duplicate CPU readiness,
+immediate requeue at wrap, paused injection, delayed delivery and
+coalescing with a real reschedule. Six isolated mutations triggered
+assertions (remove ticket masking, always signal, skip pending check,
+skip cleanup, omit registration, invert startup readiness). Sending
+before publication instead hit the six-second timeout. There is no
+byte input parser in this gate and no new byte fuzzing was performed.
+
+The host suite passed 57/57 with ``ctest --test-dir "$host" -j2
+--output-on-failure`` against the existing host build. The tested
+SHA-256 prefixes are 24b982f21933 (dual_gate.hpp), 8f289a5c9d11
+(kernel.cpp), 1b54d57fcebb (multicore rtos_port.hpp) and 2b9843cdfa44
+(dual_gate.cpp). The twelve default service binaries matched the
+earlier controls byte for byte. All eight AMP binaries also matched
+across gate settings.
+
+**Concurrent comparison.** Repeating the 20-round alternating procedure
+above gave 159/160 default passes and 160/160 assisted passes. In
+round 12 protected RV32 SMP with the default gate reached tick 7000
+at io_stress.cpp line 292 on CPU 1. File and network sweeps were
+406 and 451, with client counts 115 and 143. These counters establish
+prior progress but cannot identify where time was lost.
+Mean CTest seconds for successful boots only follow. There were 40
+samples per cell except 39 in the default RV32 SMP cell.
+
+==============  ===========  ===========
+Target          Spin         Assisted
+==============  ===========  ===========
+AArch64 SMP     1.218        1.660
+RV32 SMP        1.994        2.568
+AArch64 AMP     1.824        1.657
+RV32 AMP        2.478        2.458
+==============  ===========  ===========
+
+Other jobs ran concurrently. Keep NXR-SIM-SMP-003 in draft and
+assistance opt-in. Ordinary SMP completions were slower on average.
+The constrained result warrants a longer paired soak before considering
+any default change. This sample cannot establish the rare failure rate
+or hardware timing.

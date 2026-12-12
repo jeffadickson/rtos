@@ -11,6 +11,9 @@ thread_local unsigned cpu;
 std::atomic<bool> level[2]{};
 std::atomic<unsigned> registered{}, signals{}, cleared{};
 bool force_requeue;
+bool force_early_wake;
+bool late_delivery, real_ipi;
+std::atomic<bool> sender_paused{}, receiver_checked{};
 
 struct Bell {
     static unsigned prepare() {
@@ -23,16 +26,42 @@ struct Bell {
     }
     static void wait() {
         if (force_requeue && cpu==1) assert(false && "owned ticket mistaken for peer wait");
+        if (late_delivery && !receiver_checked) {
+            sender_paused.wait(false);
+            return;
+        }
         level[cpu].wait(false);
     }
+    static bool pending() {
+        const bool asserted=level[cpu].load();
+        if (late_delivery && !asserted) {
+            receiver_checked=true;
+            receiver_checked.notify_one();
+        }
+        return asserted;
+    }
+    static bool needs_signal() { return !level[cpu^1u].load(); }
     static void signal() {
+        if (late_delivery) {
+            sender_paused=true;
+            sender_paused.notify_one();
+            receiver_checked.wait(false);
+        }
         assert(!level[cpu^1u].exchange(true));
         level[cpu^1u].notify_one();
         ++signals;
+        // Model an immediate host context switch at the interrupt write.
+        // The receiver must be able to finish without the sender running.
+        if (force_early_wake) level[cpu^1u].wait(true);
     }
     static void finish(unsigned saved) {
         assert(saved==cpu);
+        if (real_ipi) {
+            assert(level[cpu]);
+            return; // Only the real reschedule handler may clear this level.
+        }
         assert(level[cpu].exchange(false));
+        level[cpu].notify_one();
         ++cleared;
     }
 };
@@ -40,8 +69,35 @@ using Gate=rtos::detail::DualGate<Bell>;
 }
 
 int main() {
+    // register_hooks can contend with the running peer before the second
+    // CPU has an interrupt interface. No interrupt may be used in this phase.
+    Gate boot;
+    boot.enable_wait(0);
+    boot.enable_wait(0); // Duplicate publication cannot stand in for CPU 1.
+    std::atomic<bool> started{};
+    unsigned startup_count=0;
+    auto startup=[&](unsigned id) {
+        cpu=id;
+        if (id) started=true;
+        for (unsigned i=0;i<1000;++i) {
+            boot.enter();
+            ++startup_count;
+            std::this_thread::yield();
+            boot.leave();
+        }
+    };
+    boot.enter();
+    std::thread secondary(startup,1);
+    while (!started) std::this_thread::yield();
+    boot.leave();
+    startup(0);
+    secondary.join();
+    assert(startup_count==2000 && !registered && !signals);
+
     // Race across both 31-bit serving wrap and full reservation wrap.
     Gate gate(0xffffffffu);
+    gate.enable_wait(1);
+    gate.enable_wait(0);
     unsigned value=0;
     force_requeue=true;
     gate.enter();
@@ -62,6 +118,49 @@ int main() {
     assert(signals==2 && cleared==2);
     force_requeue=false;
 
+    force_early_wake=true;
+    gate.enter();
+    std::thread receiver([&] {
+        cpu=1;
+        gate.enter();
+        gate.leave();
+    });
+    registered.wait(2);
+    gate.leave();
+    receiver.join();
+    force_early_wake=false;
+
+    // Force delivery after ownership is visible. Inject spurious returns
+    // from wait until the owner has published and paused before delivery.
+    late_delivery=true;
+    gate.enter();
+    std::thread late([&] {
+        cpu=1;
+        gate.enter();
+        gate.leave();
+    });
+    registered.wait(3);
+    gate.leave();
+    late.join();
+    assert(receiver_checked && signals==4 && cleared==4);
+    late_delivery=false;
+
+    // Simulate a coalesced MSIP. The sender must not write a late duplicate.
+    real_ipi=true;
+    gate.enter();
+    level[1]=true;
+    std::thread scheduled([&] {
+        cpu=1;
+        gate.enter();
+        assert(level[cpu].exchange(false));
+        gate.leave();
+    });
+    registered.wait(4);
+    gate.leave();
+    scheduled.join();
+    assert(signals==4 && cleared==4);
+    real_ipi=false;
+
     // Perturb execution on both sides of the protected read/modify/write.
     // The seed reproduces yield choices, not the host thread schedule.
     auto exercise=[&](unsigned id) {
@@ -79,6 +178,6 @@ int main() {
     std::thread other(exercise,1);
     exercise(0);
     other.join();
-    assert(value==100002 && registered==signals && signals==cleared);
+    assert(value==100002 && registered==signals+1 && signals==cleared);
     assert(!level[0] && !level[1]);
 }
