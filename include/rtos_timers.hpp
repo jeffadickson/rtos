@@ -16,8 +16,8 @@ using TimerCallback = void (*)(void*);
 
 template<size_t MaxTimers>
 class TimerTable {
-    static_assert(MaxTimers >= 1uz && MaxTimers <= 64uz,
-                  cpp26::format_range_error("TimerTable::MaxTimers", MaxTimers, 1uz, 64uz));
+    static_assert(MaxTimers >= size_t{1} && MaxTimers <= size_t{64},
+                  RTOS_DIAGNOSTIC(cpp26::format_range_error("TimerTable::MaxTimers", MaxTimers, size_t{1}, size_t{64})));
     struct Slot {
         TimerCallback callback{};
         void* context{};

@@ -24,11 +24,11 @@ struct PoolStats {
 
 template<size_t BlockBytes, size_t Count>
 class FixedPool {
-    static_assert(BlockBytes >= sizeof(uintptr_t) && BlockBytes <= 65536uz,
-                  cpp26::format_range_error("FixedPool::BlockBytes", BlockBytes, sizeof(uintptr_t), 65536uz));
-    static_assert(Count >= 1uz && Count <= 1024uz,
-                  cpp26::format_range_error("FixedPool::Count", Count, 1uz, 1024uz));
-    static constexpr size_t kStride = (BlockBytes + 7uz) & ~7uz;
+    static_assert(BlockBytes >= sizeof(uintptr_t) && BlockBytes <= size_t{65536},
+                  RTOS_DIAGNOSTIC(cpp26::format_range_error("FixedPool::BlockBytes", BlockBytes, sizeof(uintptr_t), size_t{65536})));
+    static_assert(Count >= size_t{1} && Count <= size_t{1024},
+                  RTOS_DIAGNOSTIC(cpp26::format_range_error("FixedPool::Count", Count, size_t{1}, size_t{1024})));
+    static constexpr size_t kStride = (BlockBytes + size_t{7}) & ~size_t{7};
 
     alignas(8) uint8_t storage_[Count * kStride]{};
     bool in_use_[Count]{};
@@ -42,9 +42,9 @@ class FixedPool {
 
     void ensure_init() {
         if (initialized_) return;
-        for (size_t i = 0uz; i < Count; ++i) {
+        for (size_t i = size_t{0}; i < Count; ++i) {
             in_use_[i] = false;
-            free_stack_[i] = static_cast<uint16_t>(Count - 1uz - i);
+            free_stack_[i] = static_cast<uint16_t>(Count - size_t{1} - i);
         }
         free_count_ = Count;
         initialized_ = true;
@@ -52,7 +52,7 @@ class FixedPool {
 
     void* pop_locked() {
         ensure_init();
-        if (free_count_ == 0uz) {
+        if (free_count_ == size_t{0}) {
             cpp26::sat_inc(alloc_failures_);
             return nullptr;
         }
@@ -73,7 +73,7 @@ class FixedPool {
         const uintptr_t base = reinterpret_cast<uintptr_t>(storage_);
         const uintptr_t addr = reinterpret_cast<uintptr_t>(ptr);
         const uintptr_t limit = base + sizeof(storage_);
-        if (addr < base || addr >= limit || ((addr - base) % kStride) != 0uz) {
+        if (addr < base || addr >= limit || ((addr - base) % kStride) != size_t{0}) {
             cpp26::sat_inc(invalid_frees_);
             return Result::invalid;
         }

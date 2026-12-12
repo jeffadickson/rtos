@@ -85,7 +85,11 @@ EccStatus hamming256_correct(uint8_t data[256], const uint8_t stored_ecc[3]);
 
 /// C++23/26 stateless functor using `static operator()` (P1169R4) over Span<const uint8_t>.
 struct Crc32C {
+#if __cplusplus > 202002L && defined(__cpp_static_call_operator)
     [[nodiscard]] static uint32_t operator()(cpp26::Span<const uint8_t> bytes) noexcept {
+#else
+    [[nodiscard]] uint32_t operator()(cpp26::Span<const uint8_t> bytes) const noexcept {
+#endif
         return crc32c(bytes.data(), bytes.size());
     }
 };
@@ -105,7 +109,11 @@ struct Hamming256Codec {
         return static_cast<uint32_t>(v & 1u);
     }
 
-    [[nodiscard]] static constexpr Hamming256Code operator()(cpp26::Span<const uint8_t, 256uz> data) noexcept {
+#if __cplusplus > 202002L && defined(__cpp_static_call_operator)
+    [[nodiscard]] static constexpr Hamming256Code operator()(cpp26::Span<const uint8_t, size_t{256}> data) noexcept {
+#else
+    [[nodiscard]] constexpr Hamming256Code operator()(cpp26::Span<const uint8_t, size_t{256}> data) const noexcept {
+#endif
         uint32_t p_odd_hi = 0u;
         uint32_t p_even_hi = 0u;
         uint8_t total_xor = 0u;
@@ -132,9 +140,9 @@ struct Hamming256Codec {
         }};
     }
 
-    [[nodiscard]] static constexpr EccStatus correct(cpp26::Span<uint8_t, 256uz> data,
+    [[nodiscard]] static constexpr EccStatus correct(cpp26::Span<uint8_t, size_t{256}> data,
                                                      Hamming256Code stored_ecc) noexcept {
-        const Hamming256Code calc = operator()(cpp26::Span<const uint8_t, 256uz>(data.data(), 256uz));
+        const Hamming256Code calc = Hamming256Codec{}(cpp26::Span<const uint8_t, size_t{256}>(data.data(), size_t{256}));
         const uint32_t stored = static_cast<uint32_t>(stored_ecc.bytes[0]) |
                                 (static_cast<uint32_t>(stored_ecc.bytes[1]) << 8) |
                                 (static_cast<uint32_t>(stored_ecc.bytes[2] & 0x3Fu) << 16);
@@ -320,14 +328,14 @@ struct FsStats {
  */
 template<size_t MaxBlocks, size_t MaxFiles, size_t PageBytes>
 class JournalFs {
-    static_assert(MaxBlocks >= 3uz && MaxBlocks <= 1024uz,
-                  cpp26::format_range_error("JournalFs::MaxBlocks", MaxBlocks, 3uz, 1024uz));
-    static_assert(MaxFiles >= 1uz && MaxFiles <= 256uz,
-                  cpp26::format_range_error("JournalFs::MaxFiles", MaxFiles, 1uz, 256uz));
-    static_assert(PageBytes >= 128uz && PageBytes <= 4096uz,
-                  cpp26::format_range_error("JournalFs::PageBytes", PageBytes, 128uz, 4096uz));
-    static_assert((PageBytes % 64uz) == 0uz,
-                  cpp26::format_alignment_error("JournalFs::PageBytes", PageBytes, 64uz));
+    static_assert(MaxBlocks >= size_t{3} && MaxBlocks <= size_t{1024},
+                  RTOS_DIAGNOSTIC(cpp26::format_range_error("JournalFs::MaxBlocks", MaxBlocks, size_t{3}, size_t{1024})));
+    static_assert(MaxFiles >= size_t{1} && MaxFiles <= size_t{256},
+                  RTOS_DIAGNOSTIC(cpp26::format_range_error("JournalFs::MaxFiles", MaxFiles, size_t{1}, size_t{256})));
+    static_assert(PageBytes >= size_t{128} && PageBytes <= size_t{4096},
+                  RTOS_DIAGNOSTIC(cpp26::format_range_error("JournalFs::PageBytes", PageBytes, size_t{128}, size_t{4096})));
+    static_assert((PageBytes % size_t{64}) == size_t{0},
+                  RTOS_DIAGNOSTIC(cpp26::format_alignment_error("JournalFs::PageBytes", PageBytes, size_t{64})));
 
     struct BlockMeta {
         uint32_t erase_count{};
@@ -1216,7 +1224,7 @@ public:
     /// Read a file into a C++26 Span<uint8_t>, returning the exact populated subspan.
     [[nodiscard]] cpp26::Expected<cpp26::Span<uint8_t>, FsResult> read_file_expected(
         uint32_t file_id, cpp26::Span<uint8_t> out) {
-        size_t got = 0uz;
+        size_t got = size_t{0};
         const FsResult r = read_file(file_id, out.data(), out.size(), got);
         if (r != FsResult::ok) return cpp26::unexpected(r);
         return out.first(got);

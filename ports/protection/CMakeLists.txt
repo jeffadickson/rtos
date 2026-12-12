@@ -1,8 +1,11 @@
 # Standalone, fixed-profile integration witnesses for the two exception ABIs.
-if(RTOS_FLIGHT_BUILD OR RTOS_HW_SCHED OR RTOS_SMP)
+if(RTOS_CLIC_BASE OR RTOS_FLIGHT_BUILD OR RTOS_HW_SCHED OR RTOS_SMP)
   message(FATAL_ERROR "Protection tests require single-core software scheduling, non-flight")
 endif()
 find_program(CLANG NAMES clang++-20 clang++-19 clang++ REQUIRED)
+if(NOT RTOS_CXX_STANDARD OR RTOS_CXX_STANDARD STREQUAL "AUTO")
+  set(RTOS_CXX_STANDARD 20)
+endif()
 find_program(LLD NAMES ld.lld-20 ld.lld-19 ld.lld REQUIRED)
 find_program(QEMU_ARM qemu-system-arm REQUIRED)
 find_program(QEMU_RV qemu-system-riscv32 REQUIRED)
@@ -34,7 +37,7 @@ function(witness arch port runtime)
   list(TRANSFORM src PREPEND "${PROJECT_SOURCE_DIR}/")
   file(GLOB port_headers CONFIGURE_DEPENDS ${PROJECT_SOURCE_DIR}/${dir}/*.hpp)
   add_custom_command(OUTPUT ${image}
-    COMMAND ${CLANG} -std=c++26 -O2 -g -Wall -Wextra -Werror -ffreestanding -nostdlib
+    COMMAND ${CLANG} -std=c++${RTOS_CXX_STANDARD} -O2 -g -Wall -Wextra -Werror -ffreestanding -nostdlib
       -fno-rtti -fno-exceptions -fdata-sections -ffunction-sections --ld-path=${LLD} -Wl,--gc-sections
       -Iinclude -Isrc -I${dir} -DRTOS_HW_PROTECT=1 -DRTOS_USER_MODE=1 -DRTOS_THREAD_POOL=1
       -DRTOS_POLL=1 -DRTOS_SYNC=1 -DRTOS_STACK_WATERMARK=1 -DRTOS_NOTIFY_SLOTS=4 -DRTOS_MAX_THREADS=8

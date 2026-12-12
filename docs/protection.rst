@@ -41,8 +41,8 @@ Hardware boundaries
   The known sentinel pattern is readable even by U-mode. Privileged tasks
   remain trusted. Paging, Smepmp, nested traps and shared firmware ownership
   of PMP are outside this profile. Confirm CSR support on the actual device.
-* ``RTOS_USER_MODE=ON`` also requires hardware protection, a single CPU
-  and software scheduling. RV32 checks misa.U and changes unlocked entries
+* ``RTOS_USER_MODE=ON`` requires hardware protection and software
+  scheduling. See :doc:`portable` for the dual-CPU configuration. RV32 checks misa.U and changes unlocked entries
   12 and 13 for user dispatch. Traps swap to a trusted stack before any
   memory save. Each protected Thread reserves another 144 bytes for saved
   state. Cortex-M3 requires at least three MPU regions, uses unprivileged

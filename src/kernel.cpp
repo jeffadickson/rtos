@@ -39,7 +39,7 @@ struct Cpu {
     bool running;
     bool yield_requested;
     IrqSlot irq[irq_count];
-#if RTOS_IRQ_LINES > 1
+#if RTOS_IRQ_LINES > 1 && !RTOS_CLIC_BASE
     rtos::IrqController controller;
 #endif
     rtos::KernelHooks hooks;
@@ -73,6 +73,9 @@ Registry& registry() { return registries[RTOS_SMP ? 0 : rtos::cpu_id()]; }
 
 #if RTOS_SMP
 uint32_t published_hz;
+#if RTOS_HW_PROTECT
+unsigned protection_ready;
+#endif
 uint64_t shared_deadline;
 // FIFO ticket order prevents repeated reacquisition from starving a peer.
 unsigned next_ticket, serving;
@@ -371,6 +374,10 @@ bool create_user(Thread& t, UserEntry e, uint32_t argument, uint8_t priority,
 #else
     if (pc & 3) return false;
 #endif
+#if defined(__aarch64__)
+    // The low page remains privileged and acts as an overflow guard.
+    if (bytes != 8192 || !port::mapped_stack(reinterpret_cast<uintptr_t>(stack))) return false;
+#endif
     // The initial PC never enters the privileged rtos_entry trampoline.
     if (!create(t, [](void*) { stop(); }, nullptr, priority, stack, bytes, name)) return false;
 #if !RTOS_STACK_WATERMARK
@@ -385,6 +392,15 @@ bool create_user(Thread& t, UserEntry e, uint32_t argument, uint8_t priority,
     f[10] = argument;
     f[32] = pc;
     f[33] = 0x80u; // MPIE=1, MPP=U
+#elif defined(__aarch64__)
+    for (unsigned i=0; i<68; ++i) f[i]=0;
+    auto* initial = reinterpret_cast<uint64_t*>(t.user_frame);
+    initial[0] = argument;
+    initial[30] = reinterpret_cast<uintptr_t>(&user_return);
+    initial[31] = pc;
+    initial[32] = 0x340; // EL0t, IRQ enabled
+    initial[33] = t.stack_begin + bytes;
+    t.context = t.user_frame;
 #else
     f[10] = argument;
     f[15] = reinterpret_cast<uintptr_t>(&user_return);
@@ -401,7 +417,7 @@ bool register_external_irq(IrqHandler handler, void* context) {
 bool register_external_irq(unsigned line, IrqHandler handler, void* context) {
     return register_external_irq(line,handler,context,1);
 }
-#if RTOS_IRQ_LINES > 1
+#if RTOS_IRQ_LINES > 1 && !RTOS_CLIC_BASE
 bool register_irq_controller(IrqController controller) {
     Lock lock;
     if (local().running || local().controller.enable || !controller.enable ||
@@ -418,6 +434,8 @@ bool register_external_irq(unsigned line, IrqHandler handler, void* context, uin
     if (local().running || !handler || line >= irq_count || local().irq[line].handler) return false;
 #ifdef RTOS_NVIC_LINES
     if (priority > 3) return false;
+#elif RTOS_CLIC_BASE
+    if (line < 16 || !priority) return false;
 #elif RTOS_IRQ_LINES > 1
     if (!line || !priority || !local().controller.enable) return false;
 #else
@@ -510,8 +528,16 @@ bool register_budget_fault_hook(BudgetFaultHook hook) {
     local().clock_hz = hz;
     local().running = true;
     port::install_vector();
+#if RTOS_USER_MODE && defined(__aarch64__)
+    port::install_translation();
+#endif
 #if RTOS_HW_PROTECT && defined(__riscv)
+#if RTOS_SMP
+    const auto peer_idle = reinterpret_cast<uintptr_t>(cpus[cpu_id()^1].idle_stack.words);
+    if (!port::lock_guards(registry(), local().idle_thread,peer_idle)) stop();
+#else
     if (!port::lock_guards(registry(), local().idle_thread)) stop();
+#endif
 #endif
     const auto now = time_now();
 #if RTOS_METRICS || RTOS_BUDGET_WATCHDOG
@@ -524,6 +550,8 @@ bool register_budget_fault_hook(BudgetFaultHook hook) {
         if (!local().irq[line].handler) continue;
 #ifdef RTOS_NVIC_LINES
         port::enable_external_irq(line,local().irq[line].priority);
+#elif RTOS_CLIC_BASE
+        port::enable_clic(line,local().irq[line].priority);
 #elif RTOS_IRQ_LINES > 1
         auto& c = local().controller;
         if (!c.enable(c.device,line,local().irq[line].priority)) stop();
@@ -537,6 +565,12 @@ bool register_budget_fault_hook(BudgetFaultHook hook) {
         shared_deadline = local().deadline;
         __atomic_store_n(&published_hz, hz, __ATOMIC_RELEASE);
     }
+#if RTOS_HW_PROTECT
+    // Do not allow slot recycling while the peer is reading the boot registry.
+    // Both CPUs have installed their mappings before either launches a task.
+    __atomic_fetch_add(&protection_ready,1u,__ATOMIC_ACQ_REL);
+    while (__atomic_load_n(&protection_ready,__ATOMIC_ACQUIRE) != RTOS_CPU_COUNT) {}
+#endif
 #endif
 #if RTOS_HW_SCHED
     hw_driver.start(local().period, true, RTOS_ROUND_ROBIN != 0);
@@ -904,8 +938,14 @@ namespace {
 // No user pointer arguments or kernel calls on the untrusted stack. The two
 // integer ABIs happen to place a0/a1 and r0/r1 at the same frame indices.
 bool user_call(rtos::Thread& t, uint32_t* frame) {
+#if defined(__aarch64__)
+    auto* regs = reinterpret_cast<uint64_t*>(frame);
+    auto& result = regs[0];
+    const uint32_t argument = static_cast<uint32_t>(regs[1]);
+#else
     auto& result = frame[10];
     const uint32_t argument = frame[11];
+#endif
     switch (result) {
     case 0: result = 0; return true;
     case 1: result = registry().now; return false;
@@ -925,6 +965,10 @@ bool user_call(rtos::Thread& t, uint32_t* frame) {
 #endif
 
 extern "C" uint32_t* rtos_trap(uint32_t* frame, uint32_t cause) {
+#if RTOS_CLIC_BASE
+    cause = rtos::detail::clic_cause(cause);
+    if (cause == 0x7fffffffu) stop();
+#endif
 #if RTOS_SMP
     // Assembly saved the complete frame and moved to a private trap stack.
     // A synchronous trap can arrive with the scheduler gate already held.
@@ -947,6 +991,13 @@ extern "C" uint32_t* rtos_trap(uint32_t* frame, uint32_t cause) {
         // The transient assembly frame is on the trusted exception stack.
         for (unsigned i=1; i<34; ++i) local().current->saved[i] = frame[i];
         frame = local().current->saved;
+#endif
+#if RTOS_USER_MODE && defined(__aarch64__)
+        if (local().current->user) {
+            if (!frame || (frame[64] & 15u)) stop();
+            for (unsigned i=0; i<68; ++i) local().current->user_frame[i] = frame[i];
+            frame = local().current->user_frame;
+        }
 #endif
         if (frame) local().current->context = frame;
         if (!guard_ok(*local().current)) stop();
@@ -1043,6 +1094,8 @@ extern "C" uint32_t* rtos_trap(uint32_t* frame, uint32_t cause) {
 #endif
 #ifdef RTOS_NVIC_LINES
         const unsigned line = cause - 16;
+#elif RTOS_CLIC_BASE
+        const unsigned line = cause & 4095u;
 #elif RTOS_IRQ_LINES > 1
         auto& c = local().controller;
         if (!c.claim) stop();
@@ -1053,7 +1106,7 @@ extern "C" uint32_t* rtos_trap(uint32_t* frame, uint32_t cause) {
 #endif
         if (line >= irq_count || !local().irq[line].handler) stop();
         local().irq[line].handler(local().irq[line].context);
-#if RTOS_IRQ_LINES > 1 && !defined(RTOS_NVIC_LINES)
+#if RTOS_IRQ_LINES > 1 && !RTOS_CLIC_BASE && !defined(RTOS_NVIC_LINES)
         c.complete(c.device,line);
         }
 #endif

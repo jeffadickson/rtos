@@ -7,13 +7,13 @@ enum class Result : uint8_t { ok, invalid, empty, full, stale, busy, timeout, un
 struct Bytes {
     const uint8_t* data{};
     size_t size{};
-    constexpr bool valid() const noexcept { return data || size == 0uz; }
+    constexpr bool valid() const noexcept { return data || size == size_t{0}; }
     [[nodiscard]] constexpr cpp26::Span<const uint8_t> as_span() const noexcept { return {data, size}; }
 };
 struct MutableBytes {
     uint8_t* data{};
     size_t size{};
-    constexpr bool valid() const noexcept { return data || size == 0uz; }
+    constexpr bool valid() const noexcept { return data || size == size_t{0}; }
     [[nodiscard]] constexpr cpp26::Span<uint8_t> as_span() const noexcept { return {data, size}; }
 };
 inline constexpr bool checked_add(size_t a, size_t b, size_t& out) noexcept {
@@ -26,8 +26,8 @@ inline constexpr void saturate(uint32_t& value) noexcept {
 }
 /// Single-owner static FIFO, not a scheduler-aware Queue; full rejects the new value.
 template<class T, size_t Capacity> class Ring {
-    static_assert(Capacity > 0uz,
-                  cpp26::format_range_error("Ring::Capacity", Capacity, 1uz, SIZE_MAX));
+    static_assert(Capacity > size_t{0},
+                  RTOS_DIAGNOSTIC(cpp26::format_range_error("Ring::Capacity", Capacity, size_t{1}, SIZE_MAX)));
     T slots[Capacity]{};
     size_t head{}, used{};
     uint32_t drops_{};
@@ -41,7 +41,7 @@ public:
     Result pop(T& value) {
         if (!used) return Result::empty;
         value = slots[head];
-        head = (head + 1uz) % Capacity;
+        head = (head + size_t{1}) % Capacity;
         --used;
         return Result::ok;
     }
@@ -52,15 +52,13 @@ public:
         if (r != Result::ok) return cpp26::unexpected(r);
         return out;
     }
-    /// Unified const/non-const peek via C++23/26 Deducing `this` (P0847R7).
-    template<class Self>
-    auto* peek(this Self&& self) noexcept {
-        return self.used ? &self.slots[self.head] : nullptr;
-    }
+    /// Borrow the front element until the next mutation.
+    T* peek() noexcept { return used ? &slots[head] : nullptr; }
+    const T* peek() const noexcept { return used ? &slots[head] : nullptr; }
     size_t size() const noexcept { return used; }
     static constexpr size_t capacity() noexcept { return Capacity; }
     uint32_t drops() const noexcept { return drops_; }
-    void clear() noexcept { head = used = 0uz; }
+    void clear() noexcept { head = used = size_t{0}; }
 };
 struct Token { uint16_t slot{}; uint32_t generation{}; };
 /** Fixed storage loans identified by slot plus generation. A stale token cannot
@@ -68,16 +66,16 @@ struct Token { uint16_t slot{}; uint32_t generation{}; };
  * Caller serializes all access. This pool does not establish DMA/cache ownership.
  */
 template<size_t Count, size_t BytesPerBlock> class Pool {
-    static_assert(Count > 0uz && Count <= 65535uz,
-                  cpp26::format_range_error("Pool::Count", Count, 1uz, 65535uz));
-    static_assert(BytesPerBlock > 0uz,
-                  cpp26::format_range_error("Pool::BytesPerBlock", BytesPerBlock, 1uz, SIZE_MAX));
+    static_assert(Count > size_t{0} && Count <= size_t{65535},
+                  RTOS_DIAGNOSTIC(cpp26::format_range_error("Pool::Count", Count, size_t{1}, size_t{65535})));
+    static_assert(BytesPerBlock > size_t{0},
+                  RTOS_DIAGNOSTIC(cpp26::format_range_error("Pool::BytesPerBlock", BytesPerBlock, size_t{1}, SIZE_MAX)));
     alignas(16) uint8_t data_[Count][BytesPerBlock]{};
     uint32_t generation_[Count]{};
     bool loaned_[Count]{}, quarantined_[Count]{};
 public:
     Result acquire(Token& token, MutableBytes& bytes) {
-        for (size_t i = 0uz; i < Count; ++i) {
+        for (size_t i = size_t{0}; i < Count; ++i) {
             if (!loaned_[i] && !quarantined_[i]) {
                 if (generation_[i] == UINT32_MAX) { quarantined_[i] = true; continue; }
                 loaned_[i] = true;
@@ -101,19 +99,26 @@ public:
         return Result::quarantined;
     }
     bool conserved() const {
-        size_t total = 0uz;
-        for (size_t i = 0uz; i < Count; ++i) {
+        size_t total = size_t{0};
+        for (size_t i = size_t{0}; i < Count; ++i) {
             if (loaned_[i] && quarantined_[i]) return false;
             ++total;
         }
         return total == Count;
     }
-    /// C++23/26 multidimensional subscript (P2128R6) + Deducing `this` for direct byte inspection.
-    template<class Self>
-    [[nodiscard]] auto&& operator[](this Self&& self, size_t slot, size_t offset) noexcept {
+    /// Portable two-index accessor. C++23 also supports bracket syntax.
+    [[nodiscard]] auto&& at(size_t slot, size_t offset) noexcept {
         RTOS_ASSUME(slot < Count && offset < BytesPerBlock);
-        return self.data_[slot][offset];
+        return this->data_[slot][offset];
     }
+    [[nodiscard]] auto&& at(size_t slot, size_t offset) const noexcept {
+        RTOS_ASSUME(slot < Count && offset < BytesPerBlock);
+        return this->data_[slot][offset];
+    }
+#if __cplusplus > 202002L && defined(__cpp_multidimensional_subscript)
+    [[nodiscard]] auto&& operator[](size_t slot, size_t offset) noexcept { return at(slot, offset); }
+    [[nodiscard]] auto&& operator[](size_t slot, size_t offset) const noexcept { return at(slot, offset); }
+#endif
 };
 // Containers require a single owner or an external lock; they are not ISR/SMP synchronization primitives.
 } // namespace rtos::static_storage

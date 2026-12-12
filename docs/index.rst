@@ -33,6 +33,7 @@ worst-case execution time, or hardware validation.
    multicore
    protection
    services
+   portable
    datasheets
    bootloader-spec
    port-bringup

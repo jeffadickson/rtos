@@ -29,8 +29,8 @@ struct WorkQueueStats {
 /** @brief Boot-static workqueue with ISR submission and optional delayed execution. */
 template<size_t MaxItems>
 class WorkQueue {
-    static_assert(MaxItems >= 1uz && MaxItems <= 128uz,
-                  cpp26::format_range_error("WorkQueue::MaxItems", MaxItems, 1uz, 128uz));
+    static_assert(MaxItems >= size_t{1} && MaxItems <= size_t{128},
+                  RTOS_DIAGNOSTIC(cpp26::format_range_error("WorkQueue::MaxItems", MaxItems, size_t{1}, size_t{128})));
     WorkItem items_[MaxItems]{};
     size_t count_{};
     size_t high_water_{};
@@ -137,8 +137,8 @@ public:
  */
 template<size_t Participants>
 class Barrier {
-    static_assert(Participants >= 1uz && Participants <= 64uz,
-                  cpp26::format_range_error("Barrier::Participants", Participants, 1uz, 64uz));
+    static_assert(Participants >= size_t{1} && Participants <= size_t{64},
+                  RTOS_DIAGNOSTIC(cpp26::format_range_error("Barrier::Participants", Participants, size_t{1}, size_t{64})));
     size_t arrived_{};
     uint32_t generation_{};
     detail::WaitQueue waiters_;

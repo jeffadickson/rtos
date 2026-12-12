@@ -8,11 +8,18 @@ set(RTOS_MULTIPROCESSING both CACHE STRING "Select amp, smp, or both")
 if(NOT RTOS_MULTIPROCESSING MATCHES "^(amp|smp|both)$")
   message(FATAL_ERROR "Choose amp, smp or both")
 endif()
-if(RTOS_USER_MODE OR RTOS_FLIGHT_BUILD OR RTOS_HW_SCHED OR RTOS_HW_PROTECT OR RTOS_TICKLESS OR RTOS_RISCUE_BANKED)
+option(RTOS_USER_MODE "Enable per-CPU user mappings and protected trap entry" OFF)
+if(RTOS_HW_PROTECT AND NOT RTOS_USER_MODE)
+  message(FATAL_ERROR "The dual protection profile requires RTOS_USER_MODE")
+endif()
+if(RTOS_CLIC_BASE OR RTOS_FLIGHT_BUILD OR RTOS_HW_SCHED OR RTOS_TICKLESS OR RTOS_RISCUE_BANKED)
   message(FATAL_ERROR "Unsupported option for dual-core QEMU")
 endif()
 enable_testing()
 find_program(CLANG NAMES clang++-20 clang++-19 clang++ REQUIRED)
+if(NOT RTOS_CXX_STANDARD OR RTOS_CXX_STANDARD STREQUAL "AUTO")
+  set(RTOS_CXX_STANDARD 20)
+endif()
 find_program(LLD NAMES ld.lld-20 ld.lld-19 ld.lld REQUIRED)
 find_program(OBJCOPY NAMES llvm-objcopy-20 llvm-objcopy-19 llvm-objcopy REQUIRED)
 find_program(GCC_RV riscv64-unknown-elf-gcc REQUIRED)
@@ -26,7 +33,13 @@ set(RTOS_NOTIFY_SLOTS 1 CACHE STRING "Notification slots per task")
 if(NOT RTOS_NOTIFY_SLOTS MATCHES "^[1-4]$")
   message(FATAL_ERROR "Choose 1..4 notification slots")
 endif()
-set(app "${root}/examples/multicore.cpp" CACHE FILEPATH "Application defining multicore_main")
+set(app "" CACHE FILEPATH "Optional application defining multicore_main")
+if(NOT app)
+  set(app "${root}/examples/multicore.cpp")
+  if(RTOS_USER_MODE)
+    set(app "${root}/examples/isolated_dual.cpp")
+  endif()
+endif()
 file(GLOB_RECURSE headers CONFIGURE_DEPENDS ${root}/include/*.hpp ${root}/src/*.hpp)
 foreach(arch IN ITEMS arm rv)
   if(arch STREQUAL arm)
@@ -37,7 +50,7 @@ foreach(arch IN ITEMS arm rv)
     set(extra)
     set(qemu ${QEMU_ARM} -M virt,gic-version=2 -cpu cortex-a53 -semihosting)
   else()
-    set(flags --target=riscv32-none-elf -march=rv32ima_zicsr -mabi=ilp32 -msmall-data-limit=0)
+    set(flags --target=riscv32-none-elf -mno-relax -march=rv32ima_zicsr -mabi=ilp32 -msmall-data-limit=0)
     set(base 0x80000000)
     set(peer 0x81000000)
     set(mail 0x82000000)
@@ -69,14 +82,15 @@ foreach(arch IN ITEMS arm rv)
       add_custom_command(OUTPUT ${name}.elf ${name}.bin
       COMMAND ${CLANG} ${flags} --ld-path=${LLD} -O2 -g -ffreestanding -nostdlib
         -fno-exceptions -fno-rtti -fno-unwind-tables -fno-asynchronous-unwind-tables
-        -Wall -Wextra -Werror -std=c++26 -DRTOS_THREAD_POOL=$<BOOL:${RTOS_THREAD_POOL}> -DRTOS_NOTIFY_SLOTS=${RTOS_NOTIFY_SLOTS} -DRTOS_TRACE=1 -DRTOS_SYNC=1 -DRTOS_CPU_COUNT=2
+        -Wall -Wextra -Werror -std=c++${RTOS_CXX_STANDARD} -DRTOS_THREAD_POOL=$<BOOL:${RTOS_THREAD_POOL}> -DRTOS_NOTIFY_SLOTS=${RTOS_NOTIFY_SLOTS} -DRTOS_TRACE=1 -DRTOS_SYNC=1 -DRTOS_CPU_COUNT=2
+        -DRTOS_USER_MODE=$<BOOL:${RTOS_USER_MODE}> -DRTOS_HW_PROTECT=$<BOOL:${RTOS_USER_MODE}>
         -DSECONDARY=$<STREQUAL:${image},secondary>
         -DRTOS_SMP=$<STREQUAL:${mode},smp> -DRTOS_AMP=$<STREQUAL:${mode},amp>
         -I. -I${root}/include -I${root}/src ${sources}
         -Wl,--defsym=image_base=${origin},--defsym=peer_base=${peer},--defsym=mail_base=${mail},-T,link.ld -o ${CMAKE_CURRENT_BINARY_DIR}/${name}.elf
       COMMAND ${OBJCOPY} -O binary ${CMAKE_CURRENT_BINARY_DIR}/${name}.elf ${CMAKE_CURRENT_BINARY_DIR}/${name}.bin
       WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
-      DEPENDS ${sources} ${headers} rtos_port.hpp ../riscue/rtos_port.hpp link.ld VERBATIM)
+      DEPENDS ${sources} ${headers} rtos_port.hpp mmu.hpp ../riscue/rtos_port.hpp ../riscue/pmp.hpp link.ld VERBATIM)
     endforeach()
     set(name ${arch}-${mode})
     add_custom_target(${name} ALL DEPENDS ${outputs})

@@ -4,6 +4,7 @@
 #include "rtos_pool_queue.hpp"
 #include "rtos_mutex.hpp"
 #include "rtos_irq.hpp"
+#include "rtos_clic.hpp"
 #include <random>
 #include <deque>
 using namespace rtos;
@@ -94,4 +95,17 @@ int main() {
     assert(irq.enable(irq.device,9,32) && records[37]==1 && records[39]==32);
     irq.complete(irq.device,irq.claim(irq.device));
     assert(acked==9);
+    assert(!detail::enable_vector(records,64,11,1));
+    assert(!detail::enable_vector(records,64,64,1));
+    assert(!detail::enable_vector(records,64,32,0));
+    records[130] = 4;
+    assert(detail::enable_vector(records,64,32,128));
+    assert(records[129]==1 && records[130]==0xc5 && records[131]==128);
+    assert(detail::enable_vector(records,64,7,255));
+    for (unsigned id=0; id<4096; ++id) {
+        assert(detail::clic_cause(0xb8000000u+id)==0x80000000u+id);
+        assert(detail::clic_cause(0x38000000u+id)==id);
+    }
+    assert(detail::clic_cause(0x40000000u)==0x7fffffffu);
+    assert(detail::clic_cause(0x80010010u)==0x7fffffffu);
 }

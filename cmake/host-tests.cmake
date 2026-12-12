@@ -101,6 +101,9 @@ rtos_host_test(safe_concurrency_test NAME safe_concurrency SYNC SOURCES tests/sa
 rtos_host_test(smp_selection_test NAME smp_selection SOURCES tests/smp_selection.cpp)
 target_compile_definitions(smp_selection_test PRIVATE RTOS_CPU_COUNT=2 RTOS_SMP=1)
 # Match Thread layout across the trap fixture and synchronization implementation.
+rtos_host_test(clic_dispatch_test NAME clic_dispatch SOURCES tests/clic_dispatch.cpp)
+target_include_directories(clic_dispatch_test PRIVATE tests/port_model)
+target_compile_definitions(clic_dispatch_test PRIVATE RTOS_TEST_CLIC_PORT=1 RTOS_CLIC_BASE=0x28001000 RTOS_IRQ_LINES=64)
 rtos_host_test(services_test NAME services SYNC SOURCES tests/services.cpp src/sync.cpp src/mutex.cpp)
 target_compile_definitions(services_test PRIVATE RTOS_POLL=1 RTOS_IRQ_LINES=64)
 rtos_host_test(lifecycle_test NAME lifecycle SYNC SOURCES tests/lifecycle.cpp src/sync.cpp src/mutex.cpp)
@@ -198,7 +201,7 @@ if(NXR_VERILATOR_EXECUTABLE AND NOT RTOS_HOST_SANITIZERS AND NOT RTOS_HOST_VALGR
     COMMAND ${NXR_VERILATOR_EXECUTABLE} -Wall --cc --exe --build -j 0
       --Mdir "${nxr_v_sched_dir}"
       -MAKEFLAGS "${nxr_v_makeflags}"
-      -CFLAGS "-std=c++26 -O2 -I${CMAKE_SOURCE_DIR}/include -I${CMAKE_SOURCE_DIR}/src -UNDEBUG"
+      -CFLAGS "-std=c++${RTOS_CXX_STANDARD} -O2 -I${CMAKE_SOURCE_DIR}/include -I${CMAKE_SOURCE_DIR}/src -UNDEBUG"
       "${CMAKE_SOURCE_DIR}/rtl/nexrt_hw_sched.sv"
       "${CMAKE_SOURCE_DIR}/tests/hw_sched_verilator.cpp"
     DEPENDS "${CMAKE_SOURCE_DIR}/rtl/nexrt_hw_sched.sv"
@@ -217,7 +220,7 @@ if(NXR_VERILATOR_EXECUTABLE AND NOT RTOS_HOST_SANITIZERS AND NOT RTOS_HOST_VALGR
     COMMAND ${NXR_VERILATOR_EXECUTABLE} -Wall --cc --exe --build -j 0
       --Mdir "${nxr_v_rf_dir}"
       -MAKEFLAGS "${nxr_v_makeflags}"
-      -CFLAGS "-std=c++26 -O2 -UNDEBUG"
+      -CFLAGS "-std=c++${RTOS_CXX_STANDARD} -O2 -UNDEBUG"
       "${CMAKE_SOURCE_DIR}/rtl/riscue_banked_rf.sv"
       "${CMAKE_SOURCE_DIR}/tests/banked_rf_verilator.cpp"
     DEPENDS "${CMAKE_SOURCE_DIR}/rtl/riscue_banked_rf.sv"
@@ -235,7 +238,7 @@ if(NXR_VERILATOR_EXECUTABLE AND NOT RTOS_HOST_SANITIZERS AND NOT RTOS_HOST_VALGR
       --Mdir "${nxr_v_flash_dir}"
       --top-module nexrt_flash_subsys_axi
       -MAKEFLAGS "${nxr_v_makeflags}"
-      -CFLAGS "-std=c++26 -O2 -I${CMAKE_SOURCE_DIR}/include -I${CMAKE_SOURCE_DIR}/src -UNDEBUG"
+      -CFLAGS "-std=c++${RTOS_CXX_STANDARD} -O2 -I${CMAKE_SOURCE_DIR}/include -I${CMAKE_SOURCE_DIR}/src -UNDEBUG"
       "${CMAKE_SOURCE_DIR}/rtl/nexrt_axi_lite_slave.sv"
       "${CMAKE_SOURCE_DIR}/rtl/nexrt_spi_flash_axi.sv"
       "${CMAKE_SOURCE_DIR}/rtl/nexrt_onfi_nand_axi.sv"

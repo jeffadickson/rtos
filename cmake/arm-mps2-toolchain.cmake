@@ -9,7 +9,7 @@ set(CMAKE_SIZE "llvm-size-20" CACHE FILEPATH "size")
 
 set(ARM_M3_FLAGS "--target=thumbv7m-none-eabi -mcpu=cortex-m3 -mthumb -mfloat-abi=soft")
 set(CMAKE_C_FLAGS_INIT "${ARM_M3_FLAGS} -ffreestanding -fno-builtin")
-set(CMAKE_CXX_FLAGS_INIT "${ARM_M3_FLAGS} -std=c++26 -ffreestanding -fno-builtin -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit -fno-unwind-tables -fno-asynchronous-unwind-tables")
+set(CMAKE_CXX_FLAGS_INIT "${ARM_M3_FLAGS} -ffreestanding -fno-builtin -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit -fno-unwind-tables -fno-asynchronous-unwind-tables")
 set(CMAKE_ASM_FLAGS_INIT "${ARM_M3_FLAGS}")
 set(CMAKE_EXE_LINKER_FLAGS_INIT "${ARM_M3_FLAGS} -fuse-ld=lld-20")
 

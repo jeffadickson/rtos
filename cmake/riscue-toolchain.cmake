@@ -9,7 +9,7 @@ set(CMAKE_SIZE "llvm-size-20" CACHE FILEPATH "size")
 
 set(RISCV_FLAGS "--target=riscv32-unknown-elf -march=rv32im_zicsr -mabi=ilp32 -mcmodel=medlow -mno-relax -ffreestanding -fno-builtin -fno-pic -fno-stack-protector")
 set(CMAKE_C_FLAGS_INIT "${RISCV_FLAGS}")
-set(CMAKE_CXX_FLAGS_INIT "${RISCV_FLAGS} -std=c++26 -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit")
+set(CMAKE_CXX_FLAGS_INIT "${RISCV_FLAGS} -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit")
 set(CMAKE_ASM_FLAGS_INIT "${RISCV_FLAGS}")
 set(CMAKE_EXE_LINKER_FLAGS_INIT "--target=riscv32-unknown-elf -fuse-ld=lld-20")
 

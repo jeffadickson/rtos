@@ -2,11 +2,11 @@
  * @brief Comprehensive compile-time and runtime verification of NexRT's ISO C++26 port.
  *
  * Exercises:
- *   1. Strict ISO C++26 mode (__cplusplus > 202302L) and P2741R3 user-generated static_asserts
+ *   1. Selected C++20 or newer mode and P2741R3 user-generated static_asserts
  *   2. P0543R3 freestanding saturation arithmetic (add_sat, sub_sat, mul_sat, saturate_cast)
  *   3. P2662R3 pack indexing (NthType) and compile-time multi-lock rtos::safe::with_locks()
  *   4. P2169R4 placeholder variables (`_`) for multiple RAII critical sections in one scope
- *   5. P0847R7 Deducing `this` across Expected, Ring::peek, StaticTask::thread, Flash Mocks
+ *   5. Const and mutable access across Expected, Ring::peek, StaticTask::thread, Flash Mocks
  *   6. P2128R6 multidimensional subscript `flash[block, page]` and `Pool[slot, offset]`
  *   7. P1169R4 `static operator()` stateless constexpr Hamming256Codec and Crc32C
  *   8. Freestanding Span<T, Extent> and monadic Expected<T, E> pipelines across
@@ -30,18 +30,23 @@ using namespace rtos::cpp26;
 // 1. Compile-time ISO C++26 feature & constexpr verification
 // ---------------------------------------------------------------------------
 
-static_assert(__cplusplus > 202302L, "Must compile under ISO C++26 (-std=c++26)");
+static_assert(__cplusplus >= 202002L);
+using Probe = Expected<int,unsigned>;
+Probe& probe(); // Unevaluated expressions only.
+static_assert(is_same_v<decltype(static_cast<Probe&>(probe()).value()),int&>);
+static_assert(is_same_v<decltype(static_cast<const Probe&>(probe()).error()),const unsigned&>);
+static_assert(is_same_v<decltype(Probe{1}.value()),int&&>);
 
 // P2741R3 user-generated static_assert messages
-static_assert(true, format_lock_order_error<1, 2>());
-static_assert(true, format_range_error("TestParam", 7u, 1u, 16u));
-static_assert(true, format_alignment_error("TestAlign", 64u, 16u));
-static_assert(true, format_size_limit_error("TestMsg", 32u, 128u));
+static_assert(true, RTOS_DIAGNOSTIC(format_lock_order_error<1, 2>()));
+static_assert(true, RTOS_DIAGNOSTIC(format_range_error("TestParam", 7u, 1u, 16u)));
+static_assert(true, RTOS_DIAGNOSTIC(format_alignment_error("TestAlign", 64u, 16u)));
+static_assert(true, RTOS_DIAGNOSTIC(format_size_limit_error("TestMsg", 32u, 128u)));
 
 // P2662R3 pack indexing via NthType
-static_assert(is_same_v<NthType<0uz, uint8_t, uint16_t, uint32_t>, uint8_t>);
-static_assert(is_same_v<NthType<1uz, uint8_t, uint16_t, uint32_t>, uint16_t>);
-static_assert(is_same_v<NthType<2uz, uint8_t, uint16_t, uint32_t>, uint32_t>);
+static_assert(is_same_v<NthType<size_t{0}, uint8_t, uint16_t, uint32_t>, uint8_t>);
+static_assert(is_same_v<NthType<size_t{1}, uint8_t, uint16_t, uint32_t>, uint16_t>);
+static_assert(is_same_v<NthType<size_t{2}, uint8_t, uint16_t, uint32_t>, uint32_t>);
 
 // P0543R3 freestanding saturation arithmetic (unsigned + signed edge cases)
 static_assert(add_sat<uint32_t>(UINT32_MAX, 1u) == UINT32_MAX);
@@ -69,26 +74,26 @@ static_assert(bit_cast<uint32_t>(int32_t{-1}) == 0xFFFFFFFFu);
 
 // Compile-time constexpr Hamming-256 SECDED via C++23/26 static operator()!
 consteval bool verify_constexpr_hamming256() {
-    uint8_t block[256uz]{};
-    for (size_t i = 0uz; i < 256uz; ++i) {
-        block[i] = static_cast<uint8_t>((i * 37uz + 11uz) & 0xFFuz);
+    uint8_t block[size_t{256}]{};
+    for (size_t i = size_t{0}; i < size_t{256}; ++i) {
+        block[i] = static_cast<uint8_t>((i * size_t{37} + size_t{11}) & size_t{0xFF});
     }
-    const auto ecc = storage::Hamming256Codec{}(Span<const uint8_t, 256uz>(block, 256uz));
-    if (storage::Hamming256Codec::correct(Span<uint8_t, 256uz>(block, 256uz), ecc) != storage::EccStatus::clean) {
+    const auto ecc = storage::Hamming256Codec{}(Span<const uint8_t, size_t{256}>(block, size_t{256}));
+    if (storage::Hamming256Codec::correct(Span<uint8_t, size_t{256}>(block, size_t{256}), ecc) != storage::EccStatus::clean) {
         return false;
     }
     // Flip 1 data bit and verify exact constexpr repair
-    block[173uz] ^= 0x40u;
-    if (storage::Hamming256Codec::correct(Span<uint8_t, 256uz>(block, 256uz), ecc) != storage::EccStatus::corrected_1bit) {
+    block[size_t{173}] ^= 0x40u;
+    if (storage::Hamming256Codec::correct(Span<uint8_t, size_t{256}>(block, size_t{256}), ecc) != storage::EccStatus::corrected_1bit) {
         return false;
     }
-    if (block[173uz] != static_cast<uint8_t>((173uz * 37uz + 11uz) & 0xFFuz)) {
+    if (block[size_t{173}] != static_cast<uint8_t>((size_t{173} * size_t{37} + size_t{11}) & size_t{0xFF})) {
         return false;
     }
     // Flip 2 bits and verify uncorrectable detection
-    block[3uz] ^= 0x01u;
-    block[99uz] ^= 0x80u;
-    return storage::Hamming256Codec::correct(Span<uint8_t, 256uz>(block, 256uz), ecc) ==
+    block[size_t{3}] ^= 0x01u;
+    block[size_t{99}] ^= 0x80u;
+    return storage::Hamming256Codec::correct(Span<uint8_t, size_t{256}>(block, size_t{256}), ecc) ==
            storage::EccStatus::uncorrectable_2bit;
 }
 static_assert(verify_constexpr_hamming256(), "Compile-time constexpr Hamming-256 SECDED self-test failed");
@@ -112,11 +117,11 @@ static Thread worker{};
 static safe::OrderedLock<uint32_t, 1> lock_a(10u);
 static safe::OrderedLock<uint32_t, 3> lock_b(20u);
 static safe::OrderedLock<uint32_t, 7> lock_c(30u);
-static FixedPool<32uz, 4uz> slab_pool{};
-static safe::TypedChannel<uint32_t, 4uz> chan{};
-static storage::mocks::SerialNorMock<8uz, 8uz, 256uz> nor_mock{};
-static storage::mocks::ParallelNandMock<8uz, 8uz, 256uz, 16uz> nand_mock{};
-static storage::JournalFs<8uz, 8uz, 256uz> jfs{};
+static FixedPool<size_t{32}, size_t{4}> slab_pool{};
+static safe::TypedChannel<uint32_t, size_t{4}> chan{};
+static storage::mocks::SerialNorMock<size_t{8}, size_t{8}, size_t{256}> nor_mock{};
+static storage::mocks::ParallelNandMock<size_t{8}, size_t{8}, size_t{256}, size_t{16}> nand_mock{};
+static storage::JournalFs<size_t{8}, size_t{8}, size_t{256}> jfs{};
 } // namespace
 
 static void test_static_message_formatting() {
@@ -135,8 +140,13 @@ static void test_multi_lock_and_placeholders() {
 
     // P2169R4: multiple anonymous `_` RAII critical sections in the same scope
     {
+#if __cplusplus > 202302L && defined(__cpp_placeholder_variables)
         detail::Critical _;
         detail::Critical _;
+#else
+        detail::Critical outer;
+        detail::Critical inner;
+#endif
     }
 
     // P2662R3 pack-indexed multi-lock acquisition (levels 1 < 3 < 7)
@@ -160,9 +170,9 @@ static void test_multi_lock_and_placeholders() {
     // Monadic FixedPool::allocate_expected() returning static-extent Span<uint8_t, 32>
     auto blk = slab_pool.allocate_expected();
     assert(blk.has_value());
-    assert(blk.value().size() == 32uz);
-    blk.value()[0uz] = 0xA5u;
-    blk.value()[31uz] = 0x5Au;
+    assert(blk.value().size() == size_t{32});
+    blk.value()[size_t{0}] = 0xA5u;
+    blk.value()[size_t{31}] = 0x5Au;
     assert(slab_pool.release(blk.value()) == Result::ok);
 
     // Monadic TypedChannel::ThreadReceiver::receive_expected()
@@ -175,8 +185,8 @@ static void test_multi_lock_and_placeholders() {
                                  .value_or(0u);
     assert(doubled == 2468u);
 
-    // Ring Deducing `this` peek() + pop_expected() + Pool multidimensional operator[slot, offset]
-    static_storage::Ring<uint32_t, 4uz> ring{};
+    // Ring const and mutable peek() + pop_expected() + Pool multidimensional operator[slot, offset]
+    static_storage::Ring<uint32_t, size_t{4}> ring{};
     assert(ring.push(77u) == static_storage::Result::ok);
     const auto& cring = ring;
     assert(*ring.peek() == 77u);
@@ -184,14 +194,18 @@ static void test_multi_lock_and_placeholders() {
     assert(ring.pop_expected().value_or(0u) == 77u);
     assert(ring.pop_expected().error() == static_storage::Result::empty);
 
-    static_storage::Pool<2uz, 16uz> pool{};
+    static_storage::Pool<size_t{2}, size_t{16}> pool{};
     static_storage::Token tok{};
     static_storage::MutableBytes mb{};
     assert(pool.acquire(tok, mb) == static_storage::Result::ok);
-    pool[tok.slot, 5uz] = 0xCCu;
+#if __cplusplus > 202002L && defined(__cpp_multidimensional_subscript)
+    pool[tok.slot, size_t{5}] = 0xCCu;
+#else
+    pool.at(tok.slot, size_t{5}) = 0xCCu;
+#endif
     const auto& cpool = pool;
-    assert((cpool[tok.slot, 5uz]) == 0xCCu);
-    assert(mb.as_span()[5uz] == 0xCCu);
+    assert((cpool.at(tok.slot, size_t{5})) == 0xCCu);
+    assert(mb.as_span()[size_t{5}] == 0xCCu);
     assert(pool.release(tok) == static_storage::Result::ok);
 }
 
@@ -213,8 +227,8 @@ static void test_storage_span_expected_and_multidim_flash() {
                          return jfs.read_file_expected(2u, Span<uint8_t>(read_buf));
                      });
     assert(chain.has_value());
-    assert(chain.value().size() == 6uz);
-    assert(std::memcmp(chain.value().data(), payload, 6uz) == 0);
+    assert(chain.value().size() == size_t{6});
+    assert(std::memcmp(chain.value().data(), payload, size_t{6}) == 0);
 
     // P1169R4 static operator() CRC32C functor over Span
     const uint32_t c1 = storage::Crc32C{}(Span<const uint8_t>(payload));
@@ -222,15 +236,19 @@ static void test_storage_span_expected_and_multidim_flash() {
     assert(c1 == c2);
 
     // P2128R6 multidimensional flash[block, page] on SerialNorMock & ParallelNandMock
+#if __cplusplus > 202002L && defined(__cpp_multidimensional_subscript)
     auto page00 = nor_mock[0u, 0u];
-    static_assert(decltype(page00)::extent == 256uz);
-    assert(page00.size() == 256uz);
+#else
+    auto page00 = nor_mock.at(0u, 0u);
+#endif
+    static_assert(decltype(page00)::extent == size_t{256});
+    assert(page00.size() == size_t{256});
     const auto& cnor = nor_mock;
-    assert((cnor[0u, 0u])[0uz] == page00[0uz]);
+    assert((cnor.at(0u, 0u))[size_t{0}] == page00[size_t{0}]);
 
-    nand_mock[1u, 2u][17uz] = 0x3Cu;
+    nand_mock.at(1u, 2u)[size_t{17}] = 0x3Cu;
     const auto& cnand = nand_mock;
-    assert((cnand[1u, 2u])[17uz] == 0x3Cu);
+    assert((cnand.at(1u, 2u))[size_t{17}] == 0x3Cu);
 
     // Monadic delete + not_found verification
     auto del = jfs.delete_file_expected(2u);
@@ -244,6 +262,6 @@ int main() {
     test_static_message_formatting();
     test_multi_lock_and_placeholders();
     test_storage_span_expected_and_multidim_flash();
-    std::printf("C++26 features test passed (__cplusplus=%ld).\n", __cplusplus);
+    std::printf("Portable vocabulary test passed (__cplusplus=%ld).\n", __cplusplus);
     return 0;
 }

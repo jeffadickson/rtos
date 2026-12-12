@@ -31,7 +31,7 @@ Boot and ownership
   per-hart mscratch, 10 MHz mtime, separate compares and CLINT MSIP.
   The A extension is required in SMP.
 * Both reserve 8 KiB each for boot and trap stacks per CPU. Execution is
-  privileged, integer-only, coherent RAM, no TLS. QEMU loads initialized
+  privileged by default (see :doc:`portable` for user tasks), integer-only, coherent RAM, no TLS. QEMU loads initialized
   data at linked addresses. Flash boot must copy data first. Prefer
   constinit. The linker rejects dynamic initialization.
 

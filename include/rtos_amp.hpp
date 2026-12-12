@@ -60,10 +60,10 @@ template <typename T, size_t Capacity>
 struct AmpChannel {
     static_assert(__is_trivially_copyable(T),
                   "AmpChannel message type must be trivially copyable");
-    static_assert(Capacity >= 2uz && (Capacity & (Capacity - 1uz)) == 0uz,
+    static_assert(Capacity >= size_t{2} && (Capacity & (Capacity - size_t{1})) == size_t{0},
                   "AmpChannel Capacity must be a power of two >= 2");
 
-    static constexpr uint32_t mask = static_cast<uint32_t>(Capacity - 1uz);
+    static constexpr uint32_t mask = static_cast<uint32_t>(Capacity - size_t{1});
 
     alignas(32) uint32_t head{0};    // Owned exclusively by producer
     alignas(32) uint32_t tail{0};    // Owned exclusively by consumer

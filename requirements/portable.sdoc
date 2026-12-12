@@ -1,0 +1,35 @@
+[DOCUMENT]
+TITLE: NexRT portability and protection extensions
+UID: NXR-PORTABILITY
+
+[REQUIREMENT]
+UID: NXR-DIALECT-001
+STATUS: Draft
+TITLE: Portable language selection
+STATEMENT: >>>
+The kernel shall support C++20, C++23 and C++26 builds and reject an
+invalid dialect selection. See CMakeLists.txt, include/rtos_cpp26.hpp,
+tests/cpp26_features.cpp and the matrix in docs/portable.rst.
+<<<
+
+[REQUIREMENT]
+UID: NXR-DUAL-USER-001
+STATUS: Draft
+TITLE: Per-CPU user permissions
+STATEMENT: >>>
+Each processor shall restrict user access to shared user code and the
+running user's stack. A kernel or foreign stack write shall fault.
+See ports/multicore/mmu.hpp, ports/riscue/pmp.hpp, src/kernel.cpp,
+examples/isolated_dual.cpp and QEMU evidence in docs/portable.rst.
+<<<
+
+[REQUIREMENT]
+UID: NXR-CLIC-001
+STATUS: Draft
+TITLE: Machine-mode selective vector dispatch
+STATEMENT: >>>
+The RV32 CLIC port shall route the timer and registered peripheral vectors
+to the common trap entry and reject nested-level and vector fetch faults.
+See ports/riscue/rtos_port.hpp, include/rtos_clic.hpp, tests/services.cpp,
+tests/clic_dispatch.cpp and the verification limits in docs/portable.rst.
+<<<

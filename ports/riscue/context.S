@@ -8,7 +8,7 @@
  * supported. This handler must never enable interrupts before mret.
  */
 .section .text                 /* Executable code retained through the vector reference. */
-.balign 4                     /* Direct mtvec requires the low two address bits clear. */
+.balign 64                    /* Direct mtvec requires the low two address bits clear. */
 .global rtos_vector           /* Referenced by port::install_vector(). */
 rtos_vector:
 #if RTOS_HW_PROTECT

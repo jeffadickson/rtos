@@ -46,20 +46,21 @@ inline bool pmp_config(unsigned word, uint32_t value) {
 /// Each 32-byte guard is NAPOT, locked, read-only and non-executable.
 /// Lower-numbered guards override the larger U-mode stack window.
 template<class Scheduler>
-bool lock_guards(const Scheduler& registry, const Thread& idle) {
+bool lock_guards(const Scheduler& registry, const Thread& idle, uintptr_t peer_idle=0) {
 #if RTOS_USER_MODE
     // MPP is WARL. Never launch a user entry on an M-only implementation.
     uint32_t isa;
     asm volatile("csrr %0,misa" : "=r"(isa));
     if (!(isa & (1u << 20))) return false;
 #endif
-    const unsigned count = registry.count + 1;
+    const unsigned count = registry.count + 1 + (peer_idle ? 1u : 0u);
     if (count > (RTOS_USER_MODE ? 12u : 16u)) return false;
     uint32_t cfg[4]{};
     for (unsigned i=0; i<4; ++i) if (!pmp_config(i,0)) return false;
     for (unsigned i=0; i<count; ++i) {
-        const auto& t = i == registry.count ? idle : *registry.threads[i];
-        if (!pmp_address(i,t.stack_begin,32)) return false;
+        const auto base = i < registry.count ? registry.threads[i]->stack_begin :
+                          i == registry.count ? idle.stack_begin : peer_idle;
+        if (!pmp_address(i,base,32)) return false;
         cfg[i/4] |= 0x99u << ((i%4)*8);
     }
     for (unsigned i=0; i<4; ++i) if (!pmp_config(i,cfg[i])) return false;

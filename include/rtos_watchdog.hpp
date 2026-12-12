@@ -63,8 +63,8 @@ using PetCallback = void (*)(void*);
 
 template<size_t MaxTasks>
 class Supervisor {
-    static_assert(MaxTasks >= 1uz && MaxTasks <= 32uz,
-                  cpp26::format_range_error("Supervisor::MaxTasks", MaxTasks, 1uz, 32uz));
+    static_assert(MaxTasks >= size_t{1} && MaxTasks <= size_t{32},
+                  RTOS_DIAGNOSTIC(cpp26::format_range_error("Supervisor::MaxTasks", MaxTasks, size_t{1}, size_t{32})));
     struct Entry {
         Tick max_interval{};
         Tick last_checkin{};

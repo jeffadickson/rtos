@@ -116,7 +116,8 @@ internal static class Program
             : (isClang
                 ? ["--target=riscv32-unknown-elf", "-march=rv32im_zicsr", "-mabi=ilp32", "-mcmodel=medlow", "-mno-relax", "-fuse-ld=lld-20"]
                 : ["-march=rv32im_zicsr", "-mabi=ilp32", "-mno-relax", "-msmall-data-limit=0"]);
-        string[] flags = [..isa, "-std=c++26",
+        // The lifetime probes deliberately use the portable minimum dialect.
+        string[] flags = [..isa, "-std=c++20",
             "-ffreestanding", "-fno-builtin", "-fno-exceptions", "-fno-rtti", "-nostdlib",
             "-ffunction-sections", "-fdata-sections",arm?"-Wl,--gc-sections":"-Wl,--gc-sections,--no-relax",
             "-T" + Path.Combine(root, "ports",arm?"arm-mps2":"riscue", "link.ld")];

@@ -75,7 +75,7 @@ Scheduling and interrupts
   `PLIC 1.0 interface <https://docs.riscv.org/reference/plic/index.html>`_.
   The Clic adapter requires board arbitration and acknowledgment callbacks
   for non-vectored sources presented as machine external interrupts.
-  Native CLIC vector entry and board-specific interrupt routing remain open.
+  See :doc:`portable` for native CLIC entry and board routing requirements.
 
 Evidence
 --------

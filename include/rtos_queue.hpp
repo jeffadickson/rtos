@@ -10,12 +10,12 @@ namespace detail { inline constexpr void increment(uint32_t& value) noexcept { c
  * timeouts are separate saturating diagnostics, not an inferred packet-loss count.
  */
 template<class T, size_t Capacity> class Queue {
-    static_assert(Capacity > 0uz,
-                  cpp26::format_range_error("Queue::Capacity", Capacity, 1uz, SIZE_MAX));
+    static_assert(Capacity > size_t{0},
+                  RTOS_DIAGNOSTIC(cpp26::format_range_error("Queue::Capacity", Capacity, size_t{1}, SIZE_MAX)));
     static_assert(__is_trivially_copyable(T) && __is_trivially_constructible(T),
                   "Messages must be trivial value types");
     static_assert(sizeof(T) <= RTOS_IPC_MAX_MESSAGE_BYTES,
-                  cpp26::format_size_limit_error("Queue message", sizeof(T), RTOS_IPC_MAX_MESSAGE_BYTES));
+                  RTOS_DIAGNOSTIC(cpp26::format_size_limit_error("Queue message", sizeof(T), RTOS_IPC_MAX_MESSAGE_BYTES)));
     T slots_[Capacity]{};
     size_t head_{}, used_{}, high_water_{};
     uint32_t full_{}, empty_{}, timeouts_{};
@@ -40,7 +40,7 @@ template<class T, size_t Capacity> class Queue {
     Result receive_locked(T& output, detail::Critical& lock) {
         if (!used_) { cpp26::sat_inc(empty_); return Result::empty; }
         output = slots_[head_];
-        head_ = (head_ + 1uz) % Capacity;
+        head_ = (head_ + size_t{1}) % Capacity;
         --used_;
         if (auto* t = senders_.best()) {
             // Refill the newly freed slot before waking its staged-value owner.

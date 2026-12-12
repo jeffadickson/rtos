@@ -1,6 +1,6 @@
 # NexRT
 
-A small ISO C++26 RTOS with static boot allocation, preemptive priorities, optional
+A small C++20/23/26 RTOS with static boot allocation, preemptive priorities, optional
 round-robin time slicing, sleep/yield/exit, runtime priority updates, and thread
 snapshots with CPU residency counters. Inline assembly handles CSR operations;
 a small `.S` boundary preserves all registers during preemption.
@@ -45,7 +45,10 @@ cmake --preset riscue -DRISCV_TOOLCHAIN_PREFIX=/path/to/riscv64-unknown-elf-
 cmake --build --preset riscue
 ```
 
-CMake 3.22+, Ninja, .NET 10 SDK, and ISO C++26 are required. Custom tooling uses C#
+CMake 3.22+, Ninja, .NET 10 SDK, and a C++20 or newer compiler are required.
+Use `-DRTOS_CXX_STANDARD=20`, `23`, or `26` for a fixed dialect.
+AUTO prefers C++26 when the compiler accepts it and falls back to C++20.
+Standalone QEMU matrices default to C++20. See [portability and isolation](docs/portable.rst). Custom tooling uses C#
 with generated XML documentation (XDoc). Python is confined to the Sphinx
 documentation dependency and its minimal configuration. The `minimal` preset tests
 optional feature removal. The firmware build runs an allocator-symbol audit;

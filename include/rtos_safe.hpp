@@ -47,7 +47,7 @@ using RootLockToken = LockToken<0>;
 template<class T, uint8_t Level>
 class OrderedLock {
     static_assert(Level > 0u,
-                  cpp26::format_range_error("OrderedLock::Level", Level, 1u, 255u));
+                  RTOS_DIAGNOSTIC(cpp26::format_range_error("OrderedLock::Level", Level, 1u, 255u)));
     Mutex mutex_{};
     T value_{};
 
@@ -64,7 +64,7 @@ public:
     template<uint8_t PrevLevel, class Fn>
     Result with_lock(LockToken<PrevLevel>, Tick timeout, Fn&& fn) {
         static_assert(Level > PrevLevel,
-                      cpp26::format_lock_order_error<Level, PrevLevel>());
+                      RTOS_DIAGNOSTIC(cpp26::format_lock_order_error<Level, PrevLevel>()));
         LockGuard guard(mutex_, timeout);
         if (!guard.owns_lock()) return guard.result();
         fn(value_, LockToken<Level>{});
@@ -80,8 +80,8 @@ namespace detail {
 template<uint8_t PrevLevel, class Lock0, class... Rest>
 consteval bool check_strictly_ascending() noexcept {
     static_assert(Lock0::lock_level > PrevLevel,
-                  cpp26::format_lock_order_error<Lock0::lock_level, PrevLevel>());
-    if constexpr (sizeof...(Rest) > 0uz) {
+                  RTOS_DIAGNOSTIC(cpp26::format_lock_order_error<Lock0::lock_level, PrevLevel>()));
+    if constexpr (sizeof...(Rest) > size_t{0}) {
         return check_strictly_ascending<Lock0::lock_level, Rest...>();
     }
     return true;
@@ -92,7 +92,7 @@ Result acquire_ordered_chain(LockToken<PrevLevel> token, Tick timeout, Fn&& fn,
                              FirstLock& first, RestLocks&... rest) {
     Result inner_res = Result::ok;
     const Result outer_res = first.with_lock(token, timeout, [&](auto& first_val, auto next_token) {
-        if constexpr (sizeof...(RestLocks) == 0uz) {
+        if constexpr (sizeof...(RestLocks) == size_t{0}) {
             fn(next_token, first_val);
         } else {
             inner_res = acquire_ordered_chain(
@@ -115,12 +115,12 @@ Result acquire_ordered_chain(LockToken<PrevLevel> token, Tick timeout, Fn&& fn,
  * stack in strict ascending order (zero heap), and invokes fn(LockToken<Ln>{}, val0, val1, ...).
  */
 template<uint8_t PrevLevel, class Fn, class... Locks>
-    requires (sizeof...(Locks) >= 1uz)
+    requires (sizeof...(Locks) >= size_t{1})
 Result with_locks(LockToken<PrevLevel> token, Tick timeout, Fn&& fn, Locks&... locks) {
     static_assert(detail::check_strictly_ascending<PrevLevel, cpp26::remove_cvref_t<Locks>...>());
-    using LastLock = cpp26::NthType<sizeof...(Locks) - 1uz, cpp26::remove_cvref_t<Locks>...>;
+    using LastLock = cpp26::NthType<sizeof...(Locks) - size_t{1}, cpp26::remove_cvref_t<Locks>...>;
     static_assert(LastLock::lock_level > PrevLevel,
-                  cpp26::format_lock_order_error<LastLock::lock_level, PrevLevel>());
+                  RTOS_DIAGNOSTIC(cpp26::format_lock_order_error<LastLock::lock_level, PrevLevel>()));
     return detail::acquire_ordered_chain(token, timeout, cpp26::forward<Fn>(fn), locks...);
 }
 
@@ -138,7 +138,7 @@ Result with_locks(LockToken<PrevLevel> token, Tick timeout, Fn&& fn, Locks&... l
 template<class T, uint8_t CeilingPriority>
 class CeilingResource {
     static_assert(CeilingPriority > 0u,
-                  cpp26::format_range_error("CeilingResource::CeilingPriority", CeilingPriority, 1u, 255u));
+                  RTOS_DIAGNOSTIC(cpp26::format_range_error("CeilingResource::CeilingPriority", CeilingPriority, 1u, 255u)));
     Mutex mutex_{MutexPolicy::ceiling, CeilingPriority};
     T value_{};
 
@@ -191,11 +191,9 @@ public:
         return true;
     }
 
-    /// Unified const/non-const accessor via C++23/26 Deducing `this` (P0847R7).
-    template<class Self>
-    auto&& thread(this Self&& self) noexcept {
-        return cpp26::forward<Self>(self).thread_;
-    }
+    /// Preserve the caller's cv-qualification.
+    Thread& thread() noexcept { return thread_; }
+    const Thread& thread() const noexcept { return thread_; }
 };
 
 /** @brief Capability-separated typed channel preventing ISR/thread API misuse at compile time.

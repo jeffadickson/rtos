@@ -174,15 +174,25 @@ public:
     uint32_t block_erase_count(size_t b) const { return b < Blocks ? block_erases_[b] : 0u; }
     SpiBus spi_bus(uint32_t max_poll = 100000u) { return {this, &spi_transfer, max_poll}; }
 
-    /// C++23/26 multidimensional subscript (P2128R6) + Deducing `this` for direct page span access.
-    template<class Self>
-    [[nodiscard]] auto operator[](this Self&& self, uint32_t block, uint32_t page) noexcept {
+    /// Portable two-index accessor. C++23 also supports bracket syntax.
+    [[nodiscard]] auto at(uint32_t block, uint32_t page) noexcept {
         RTOS_ASSUME(block < Blocks && page < PagesPerBlock);
         const size_t off = (size_t(block) * PagesPerBlock + page) * PageBytes;
-        using ByteT = decltype(self.mem_[0]);
+        using ByteT = decltype(this->mem_[0]);
         using RawT = cpp26::remove_reference_t<ByteT>;
-        return cpp26::Span<RawT, PageBytes>(&self.mem_[off], PageBytes);
+        return cpp26::Span<RawT, PageBytes>(&this->mem_[off], PageBytes);
     }
+    [[nodiscard]] auto at(uint32_t block, uint32_t page) const noexcept {
+        RTOS_ASSUME(block < Blocks && page < PagesPerBlock);
+        const size_t off = (size_t(block) * PagesPerBlock + page) * PageBytes;
+        using ByteT = decltype(this->mem_[0]);
+        using RawT = cpp26::remove_reference_t<ByteT>;
+        return cpp26::Span<RawT, PageBytes>(&this->mem_[off], PageBytes);
+    }
+#if __cplusplus > 202002L && defined(__cpp_multidimensional_subscript)
+    [[nodiscard]] auto operator[](uint32_t block, uint32_t page) noexcept { return at(block, page); }
+    [[nodiscard]] auto operator[](uint32_t block, uint32_t page) const noexcept { return at(block, page); }
+#endif
 };
 
 // =============================================================================
@@ -366,15 +376,25 @@ public:
     uint32_t block_erase_count(size_t b) const { return b < Blocks ? block_erases_[b] : 0u; }
     SpiBus spi_bus(uint32_t max_poll = 100000u) { return {this, &spi_transfer, max_poll}; }
 
-    /// C++23/26 multidimensional subscript (P2128R6) + Deducing `this` for direct page span access.
-    template<class Self>
-    [[nodiscard]] auto operator[](this Self&& self, uint32_t block, uint32_t page) noexcept {
+    /// Portable two-index accessor. C++23 also supports bracket syntax.
+    [[nodiscard]] auto at(uint32_t block, uint32_t page) noexcept {
         RTOS_ASSUME(block < Blocks && page < PagesPerBlock);
         const size_t off = (size_t(block) * PagesPerBlock + page) * PageBytes;
-        using ByteT = decltype(self.data_[0]);
+        using ByteT = decltype(this->data_[0]);
         using RawT = cpp26::remove_reference_t<ByteT>;
-        return cpp26::Span<RawT, PageBytes>(&self.data_[off], PageBytes);
+        return cpp26::Span<RawT, PageBytes>(&this->data_[off], PageBytes);
     }
+    [[nodiscard]] auto at(uint32_t block, uint32_t page) const noexcept {
+        RTOS_ASSUME(block < Blocks && page < PagesPerBlock);
+        const size_t off = (size_t(block) * PagesPerBlock + page) * PageBytes;
+        using ByteT = decltype(this->data_[0]);
+        using RawT = cpp26::remove_reference_t<ByteT>;
+        return cpp26::Span<RawT, PageBytes>(&this->data_[off], PageBytes);
+    }
+#if __cplusplus > 202002L && defined(__cpp_multidimensional_subscript)
+    [[nodiscard]] auto operator[](uint32_t block, uint32_t page) noexcept { return at(block, page); }
+    [[nodiscard]] auto operator[](uint32_t block, uint32_t page) const noexcept { return at(block, page); }
+#endif
 };
 
 // =============================================================================
@@ -581,15 +601,25 @@ public:
         return {this, &write_cmd, &write_addr, &write_data, &read_data, &is_ready, max_poll};
     }
 
-    /// C++23/26 multidimensional subscript (P2128R6) + Deducing `this` for direct page span access.
-    template<class Self>
-    [[nodiscard]] auto operator[](this Self&& self, uint32_t block, uint32_t page) noexcept {
+    /// Portable two-index accessor. C++23 also supports bracket syntax.
+    [[nodiscard]] auto at(uint32_t block, uint32_t page) noexcept {
         RTOS_ASSUME(block < Blocks && page < PagesPerBlock);
         const size_t off = (size_t(block) * PagesPerBlock + page) * PageBytes;
-        using ByteT = decltype(self.data_[0]);
+        using ByteT = decltype(this->data_[0]);
         using RawT = cpp26::remove_reference_t<ByteT>;
-        return cpp26::Span<RawT, PageBytes>(&self.data_[off], PageBytes);
+        return cpp26::Span<RawT, PageBytes>(&this->data_[off], PageBytes);
     }
+    [[nodiscard]] auto at(uint32_t block, uint32_t page) const noexcept {
+        RTOS_ASSUME(block < Blocks && page < PagesPerBlock);
+        const size_t off = (size_t(block) * PagesPerBlock + page) * PageBytes;
+        using ByteT = decltype(this->data_[0]);
+        using RawT = cpp26::remove_reference_t<ByteT>;
+        return cpp26::Span<RawT, PageBytes>(&this->data_[off], PageBytes);
+    }
+#if __cplusplus > 202002L && defined(__cpp_multidimensional_subscript)
+    [[nodiscard]] auto operator[](uint32_t block, uint32_t page) noexcept { return at(block, page); }
+    [[nodiscard]] auto operator[](uint32_t block, uint32_t page) const noexcept { return at(block, page); }
+#endif
 };
 
 // =============================================================================
@@ -749,15 +779,25 @@ public:
         return {this, &write16, &read16, max_poll};
     }
 
-    /// C++23/26 multidimensional subscript (P2128R6) + Deducing `this` for direct 16-bit page span access.
-    template<class Self>
-    [[nodiscard]] auto operator[](this Self&& self, uint32_t block, uint32_t page) noexcept {
+    /// Portable two-index accessor. C++23 also supports bracket syntax.
+    [[nodiscard]] auto at(uint32_t block, uint32_t page) noexcept {
         RTOS_ASSUME(block < Blocks && page < PagesPerBlock);
         const size_t off = (size_t(block) * PagesPerBlock + page) * kWordsPerPage;
-        using WordT = decltype(self.words_[0]);
+        using WordT = decltype(this->words_[0]);
         using RawT = cpp26::remove_reference_t<WordT>;
-        return cpp26::Span<RawT, kWordsPerPage>(&self.words_[off], kWordsPerPage);
+        return cpp26::Span<RawT, kWordsPerPage>(&this->words_[off], kWordsPerPage);
     }
+    [[nodiscard]] auto at(uint32_t block, uint32_t page) const noexcept {
+        RTOS_ASSUME(block < Blocks && page < PagesPerBlock);
+        const size_t off = (size_t(block) * PagesPerBlock + page) * kWordsPerPage;
+        using WordT = decltype(this->words_[0]);
+        using RawT = cpp26::remove_reference_t<WordT>;
+        return cpp26::Span<RawT, kWordsPerPage>(&this->words_[off], kWordsPerPage);
+    }
+#if __cplusplus > 202002L && defined(__cpp_multidimensional_subscript)
+    [[nodiscard]] auto operator[](uint32_t block, uint32_t page) noexcept { return at(block, page); }
+    [[nodiscard]] auto operator[](uint32_t block, uint32_t page) const noexcept { return at(block, page); }
+#endif
 };
 
 } // namespace rtos::storage::mocks

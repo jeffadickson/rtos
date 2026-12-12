@@ -63,6 +63,12 @@ public static class Program
     public static readonly MutantSpec[] Catalog =
     [
         // --- Filesystem & ECC (include/rtos_storage.hpp, src/storage.cpp) ---
+        new("CLIC_ID", "services2", "include/rtos_clic.hpp",
+            "raw & 0x80000fffu", "raw & 0x8000001fu",
+            "clic_dispatch_test", "^clic_dispatch$", "Truncate source IDs to five bits"),
+        new("CLIC_SHV", "services2", "include/rtos_clic.hpp",
+            "r[2] | 0xc1u", "r[2] | 0xc0u",
+            "services_test", "^services$", "Fail to request hardware vectoring"),
         new("POLL_MASK", "services2", "src/sync.cpp",
             "!(source.mask & bits)", "bits == 0",
             "services_test", "^services$", "Accept unrelated event flags"),

@@ -1,34 +1,41 @@
 #pragma once
 /** @file rtos_cpp26.hpp
- * @brief Freestanding ISO C++26 core vocabulary and diagnostics for NexRT.
+ * @brief Freestanding C++20 core vocabulary and diagnostics for NexRT.
  *
  * Strictly zero-heap, zero-exceptions, zero-RTTI, and zero <libstdc++> header
  * dependencies so every primitive compiles identically on host (Clang 20 / GCC 14)
- * and bare-metal RV32IM / ARM Cortex-M3 firmware under -std=c++26 -ffreestanding.
+ * and bare-metal RV32IM / ARM Cortex-M3 firmware in freestanding mode.
  *
  * Leverages ISO C++26 / C++23 features:
  *   - User-generated static_assert messages (P2741R3, __cpp_static_assert >= 202306L)
  *   - Deleted functions with reason strings (P2573R2, __cpp_deleted_function >= 202403L)
  *   - Saturation arithmetic (P0543R3 semantics: add_sat, sub_sat, mul_sat, saturate_cast)
  *   - Pack indexing Ts...[I] (P2662R3, __cpp_pack_indexing >= 202311L)
- *   - Deducing this (P0847R7, __cpp_explicit_this_parameter >= 202110L)
- *   - Portable [[assume(...)]] (P1774R8), size_t uz suffixes (P0330R8),
+ *   - Ref-qualified overloads for portable const and move semantics
+ *   - Optional [[assume(...)]] (P1774R8),
  *     byteswap, to_underlying, unreachable, freestanding Span & monadic Expected.
  */
 #include <limits.h>
 #include <stddef.h>
 #include <stdint.h>
 
-static_assert(__cplusplus > 202302L,
-              "NexRT requires ISO C++26 (-std=c++26) with Clang 20+ or GCC 14+");
+static_assert(__cplusplus >= 202002L, "NexRT requires C++20 or later");
 
-#if defined(__cpp_deleted_function) && __cpp_deleted_function >= 202403L
+// C++20/23 require a literal. Keep the failed expression and parameter
+// names visible even without the compiler's generated-message support.
+#if __cplusplus > 202302L && defined(__cpp_static_assert) && __cpp_static_assert >= 202306L
+#define RTOS_DIAGNOSTIC(...) __VA_ARGS__
+#else
+#define RTOS_DIAGNOSTIC(...) #__VA_ARGS__
+#endif
+
+#if __cplusplus > 202302L && defined(__cpp_deleted_function) && __cpp_deleted_function >= 202403L
 #define RTOS_DELETE(reason) = delete(reason)
 #else
 #define RTOS_DELETE(reason) = delete
 #endif
 
-#if defined(__CPPCHECK__)
+#if defined(__CPPCHECK__) || __cplusplus <= 202002L || !__has_cpp_attribute(assume)
 #define RTOS_ASSUME(expr) ((void)0)
 #else
 #define RTOS_ASSUME(expr) [[assume(expr)]]
@@ -85,12 +92,12 @@ template<class T>
 struct IntLimits {
     static_assert(is_integral_v<T> && !is_same_v<remove_cv_t<T>, bool>,
                   "IntLimits requires a non-bool integral type");
-    static constexpr size_t kBits = sizeof(T) * 8uz;
+    static constexpr size_t kBits = sizeof(T) * size_t{8};
     static constexpr T max() noexcept {
         if constexpr (is_unsigned_v<T>) {
             return static_cast<T>(~static_cast<T>(0));
         } else {
-            return static_cast<T>((uint64_t{1} << (kBits - 1uz)) - 1u);
+            return static_cast<T>((uint64_t{1} << (kBits - size_t{1})) - 1u);
         }
     }
     static constexpr T min() noexcept {
@@ -121,16 +128,16 @@ constexpr T&& forward(remove_reference_t<T>&& v) noexcept {
 // C++26 Pack Indexing (P2662R3)
 // ---------------------------------------------------------------------------
 
-#if defined(__cpp_pack_indexing) && __cpp_pack_indexing >= 202311L && !defined(__CPPCHECK__)
+#if __cplusplus > 202302L && defined(__cpp_pack_indexing) && __cpp_pack_indexing >= 202311L && !defined(__CPPCHECK__)
 template<size_t I, class... Ts>
 using NthType = Ts...[I];
 #else
 namespace internal {
 template<size_t I, class... Ts> struct NthTypeImpl;
 template<class Head, class... Tail>
-struct NthTypeImpl<0uz, Head, Tail...> { using type = Head; };
+struct NthTypeImpl<size_t{0}, Head, Tail...> { using type = Head; };
 template<size_t I, class Head, class... Tail>
-struct NthTypeImpl<I, Head, Tail...> { using type = typename NthTypeImpl<I - 1uz, Tail...>::type; };
+struct NthTypeImpl<I, Head, Tail...> { using type = typename NthTypeImpl<I - size_t{1}, Tail...>::type; };
 } // namespace internal
 template<size_t I, class... Ts>
 using NthType = typename internal::NthTypeImpl<I, Ts...>::type;
@@ -143,16 +150,16 @@ using NthType = typename internal::NthTypeImpl<I, Ts...>::type;
 /** @brief Fixed-capacity compile-time message buffer satisfying C++26 P2741R3
  *         (data() + size()) for rich static_assert diagnostics.
  */
-template<size_t Capacity = 160uz>
+template<size_t Capacity = size_t{160}>
 struct StaticMessage {
     char buf[Capacity]{};
-    size_t len{0uz};
+    size_t len{size_t{0}};
 
     constexpr const char* data() const noexcept { return buf; }
     constexpr size_t size() const noexcept { return len; }
 
     constexpr void push(char c) noexcept {
-        if (len + 1uz < Capacity) {
+        if (len + size_t{1} < Capacity) {
             buf[len++] = c;
             buf[len] = '\0';
         }
@@ -160,17 +167,17 @@ struct StaticMessage {
 
     constexpr void append(const char* s) noexcept {
         if (!s) return;
-        for (size_t i = 0uz; s[i] != '\0'; ++i) push(s[i]);
+        for (size_t i = size_t{0}; s[i] != '\0'; ++i) push(s[i]);
     }
 
     constexpr void append_uint(uint64_t v) noexcept {
         char digits[24]{};
-        size_t n = 0uz;
+        size_t n = size_t{0};
         do {
             digits[n++] = static_cast<char>('0' + (v % 10u));
             v /= 10u;
         } while (v != 0u);
-        while (n > 0uz) push(digits[--n]);
+        while (n > size_t{0}) push(digits[--n]);
     }
 
     constexpr void append_int(int64_t v) noexcept {
@@ -186,8 +193,8 @@ struct StaticMessage {
 
 /** @brief Format a compile-time OrderedLock hierarchy violation message. */
 template<uint8_t AcquireLevel, uint8_t HeldLevel>
-constexpr StaticMessage<160uz> format_lock_order_error() noexcept {
-    StaticMessage<160uz> m{};
+constexpr StaticMessage<size_t{160}> format_lock_order_error() noexcept {
+    StaticMessage<size_t{160}> m{};
     m.append("Lock-order violation: cannot acquire OrderedLock<");
     m.append_uint(AcquireLevel);
     m.append("> while holding LockToken<");
@@ -197,9 +204,9 @@ constexpr StaticMessage<160uz> format_lock_order_error() noexcept {
 }
 
 /** @brief Format a compile-time numeric range diagnostic message. */
-constexpr StaticMessage<160uz> format_range_error(
+constexpr StaticMessage<size_t{160}> format_range_error(
     const char* name, uint64_t value, uint64_t lo, uint64_t hi) noexcept {
-    StaticMessage<160uz> m{};
+    StaticMessage<size_t{160}> m{};
     m.append(name);
     m.append("=");
     m.append_uint(value);
@@ -212,9 +219,9 @@ constexpr StaticMessage<160uz> format_range_error(
 }
 
 /** @brief Format a compile-time alignment diagnostic message. */
-constexpr StaticMessage<160uz> format_alignment_error(
+constexpr StaticMessage<size_t{160}> format_alignment_error(
     const char* name, uint64_t value, uint64_t align) noexcept {
-    StaticMessage<160uz> m{};
+    StaticMessage<size_t{160}> m{};
     m.append(name);
     m.append("=");
     m.append_uint(value);
@@ -224,9 +231,9 @@ constexpr StaticMessage<160uz> format_alignment_error(
 }
 
 /** @brief Format a compile-time size-limit diagnostic message. */
-constexpr StaticMessage<160uz> format_size_limit_error(
+constexpr StaticMessage<size_t{160}> format_size_limit_error(
     const char* name, uint64_t actual, uint64_t limit) noexcept {
-    StaticMessage<160uz> m{};
+    StaticMessage<size_t{160}> m{};
     m.append(name);
     m.append(" size ");
     m.append_uint(actual);
@@ -334,16 +341,16 @@ template<class Enum>
 template<class T>
 [[nodiscard]] constexpr T byteswap(T v) noexcept {
     static_assert(is_integral_v<T>, "byteswap requires an integral type");
-    if constexpr (sizeof(T) == 1uz) {
+    if constexpr (sizeof(T) == size_t{1}) {
         return v;
-    } else if constexpr (sizeof(T) == 2uz) {
+    } else if constexpr (sizeof(T) == size_t{2}) {
         return static_cast<T>(__builtin_bswap16(static_cast<uint16_t>(v)));
-    } else if constexpr (sizeof(T) == 4uz) {
+    } else if constexpr (sizeof(T) == size_t{4}) {
         return static_cast<T>(__builtin_bswap32(static_cast<uint32_t>(v)));
-    } else if constexpr (sizeof(T) == 8uz) {
+    } else if constexpr (sizeof(T) == size_t{8}) {
         return static_cast<T>(__builtin_bswap64(static_cast<uint64_t>(v)));
     } else {
-        static_assert(sizeof(T) <= 8uz, "Unsupported integer width for byteswap");
+        static_assert(sizeof(T) <= size_t{8}, "Unsupported integer width for byteswap");
         return v;
     }
 }
@@ -361,20 +368,20 @@ template<class To, class From>
 // Freestanding Span<T, Extent> (with static/dynamic extent & bounds-checked subviews)
 // ---------------------------------------------------------------------------
 
-inline constexpr size_t kDynamicExtent = ~0uz;
+inline constexpr size_t kDynamicExtent = ~size_t{0};
 
 /** @brief Zero-overhead non-owning contiguous view usable on bare-metal & host. */
 template<class T, size_t Extent = kDynamicExtent>
 class Span {
     T* data_{nullptr};
-    size_t size_{Extent == kDynamicExtent ? 0uz : Extent};
+    size_t size_{Extent == kDynamicExtent ? size_t{0} : Extent};
 
 public:
     using element_type = T;
     using value_type = remove_cv_t<T>;
     static constexpr size_t extent = Extent;
 
-    constexpr Span() noexcept requires (Extent == kDynamicExtent || Extent == 0uz) = default;
+    constexpr Span() noexcept requires (Extent == kDynamicExtent || Extent == size_t{0}) = default;
     constexpr Span(T* ptr, size_t count) noexcept : data_(ptr), size_(count) {
         if constexpr (Extent != kDynamicExtent) {
             RTOS_ASSUME(count == Extent);
@@ -395,8 +402,8 @@ public:
     [[nodiscard]] constexpr T* data() const noexcept { return data_; }
     [[nodiscard]] constexpr size_t size() const noexcept { return size_; }
     [[nodiscard]] constexpr size_t size_bytes() const noexcept { return size_ * sizeof(T); }
-    [[nodiscard]] constexpr bool empty() const noexcept { return size_ == 0uz; }
-    [[nodiscard]] constexpr bool valid() const noexcept { return data_ != nullptr || size_ == 0uz; }
+    [[nodiscard]] constexpr bool empty() const noexcept { return size_ == size_t{0}; }
+    [[nodiscard]] constexpr bool valid() const noexcept { return data_ != nullptr || size_ == size_t{0}; }
 
     [[nodiscard]] constexpr T* begin() const noexcept { return data_; }
     [[nodiscard]] constexpr T* end() const noexcept { return data_ ? data_ + size_ : nullptr; }
@@ -417,7 +424,7 @@ public:
     }
 
     [[nodiscard]] constexpr Span<T> subspan(size_t offset, size_t count = kDynamicExtent) const noexcept {
-        if (offset >= size_) return Span<T>(nullptr, 0uz);
+        if (offset >= size_) return Span<T>(nullptr, size_t{0});
         const size_t avail = size_ - offset;
         const size_t n = (count == kDynamicExtent || count > avail) ? avail : count;
         return Span<T>(data_ + offset, n);
@@ -425,7 +432,7 @@ public:
 };
 
 // ---------------------------------------------------------------------------
-// Freestanding Monadic Expected<T, E> (C++23/26 Deducing-this, zero exceptions)
+// Freestanding Monadic Expected<T, E> (ref-qualified overloads, zero exceptions)
 // ---------------------------------------------------------------------------
 
 /** @brief Tag wrapper carrying an error value into Expected<T, E>. */
@@ -443,7 +450,7 @@ template<class E>
 
 /** @brief Zero-exception, zero-heap sum type for deterministic RTOS error handling.
  *
- * Uses C++23/26 Deducing `this` (P0847R7) to unify const/non-const/rvalue
+ * Uses shared implementations for const/non-const/rvalue
  * accessors and monadic combinators (and_then, transform, or_else, transform_error).
  */
 template<class T, class E>
@@ -479,36 +486,81 @@ public:
     [[nodiscard]] constexpr bool has_value() const noexcept { return has_val_; }
     [[nodiscard]] constexpr explicit operator bool() const noexcept { return has_val_; }
 
-    template<class Self>
-    [[nodiscard]] constexpr auto&& value(this Self&& self) noexcept {
-        RTOS_ASSUME(self.has_val_);
-        return cpp26::forward<Self>(self).storage_.val;
+    [[nodiscard]] constexpr auto&& value() & noexcept {
+        RTOS_ASSUME(has_val_);
+        return storage_.val;
+    }
+    [[nodiscard]] constexpr auto&& value() const & noexcept {
+        RTOS_ASSUME(has_val_);
+        return storage_.val;
+    }
+    [[nodiscard]] constexpr auto&& value() && noexcept {
+        RTOS_ASSUME(has_val_);
+        return cpp26::move(*this).storage_.val;
+    }
+    [[nodiscard]] constexpr auto&& value() const && noexcept {
+        RTOS_ASSUME(has_val_);
+        return cpp26::move(*this).storage_.val;
     }
 
-    template<class Self>
-    [[nodiscard]] constexpr auto&& operator*(this Self&& self) noexcept {
-        return cpp26::forward<Self>(self).value();
+    [[nodiscard]] constexpr auto&& operator*() & noexcept {
+        return value();
+    }
+    [[nodiscard]] constexpr auto&& operator*() const & noexcept {
+        return value();
+    }
+    [[nodiscard]] constexpr auto&& operator*() && noexcept {
+        return cpp26::move(*this).value();
+    }
+    [[nodiscard]] constexpr auto&& operator*() const && noexcept {
+        return cpp26::move(*this).value();
     }
 
-    template<class Self>
-    [[nodiscard]] constexpr auto&& error(this Self&& self) noexcept {
-        RTOS_ASSUME(!self.has_val_);
-        return cpp26::forward<Self>(self).storage_.err;
+    [[nodiscard]] constexpr auto&& error() & noexcept {
+        RTOS_ASSUME(!has_val_);
+        return storage_.err;
+    }
+    [[nodiscard]] constexpr auto&& error() const & noexcept {
+        RTOS_ASSUME(!has_val_);
+        return storage_.err;
+    }
+    [[nodiscard]] constexpr auto&& error() && noexcept {
+        RTOS_ASSUME(!has_val_);
+        return cpp26::move(*this).storage_.err;
+    }
+    [[nodiscard]] constexpr auto&& error() const && noexcept {
+        RTOS_ASSUME(!has_val_);
+        return cpp26::move(*this).storage_.err;
     }
 
     [[nodiscard]] constexpr T value_or(const T& fallback) const noexcept {
         return has_val_ ? storage_.val : fallback;
     }
 
+private:
     template<class Self, class Fn>
-    [[nodiscard]] constexpr auto and_then(this Self&& self, Fn&& fn) noexcept {
+    static constexpr auto and_then_impl(Self&& self, Fn&& fn) noexcept {
         using Ret = remove_cvref_t<decltype(fn(cpp26::forward<Self>(self).value()))>;
         if (self.has_val_) return fn(cpp26::forward<Self>(self).value());
         return Ret(unexpected(cpp26::forward<Self>(self).error()));
     }
+public:
+    template<class Fn> [[nodiscard]] constexpr auto and_then(Fn&& fn) & noexcept {
+        return and_then_impl(*this,cpp26::forward<Fn>(fn));
+    }
+    template<class Fn> [[nodiscard]] constexpr auto and_then(Fn&& fn) const & noexcept {
+        return and_then_impl(*this,cpp26::forward<Fn>(fn));
+    }
+    template<class Fn> [[nodiscard]] constexpr auto and_then(Fn&& fn) && noexcept {
+        return and_then_impl(cpp26::move(*this),cpp26::forward<Fn>(fn));
+    }
+    template<class Fn> [[nodiscard]] constexpr auto and_then(Fn&& fn) const && noexcept {
+        return and_then_impl(cpp26::move(*this),cpp26::forward<Fn>(fn));
+    }
 
+private:
     template<class Self, class Fn>
-    [[nodiscard]] constexpr auto transform(this Self&& self, Fn&& fn) noexcept {
+    static constexpr auto transform_impl(Self&& self, Fn&& fn) noexcept {
         using U = remove_cvref_t<decltype(fn(cpp26::forward<Self>(self).value()))>;
         if constexpr (is_same_v<U, void>) {
             if (self.has_val_) {
@@ -521,19 +573,60 @@ public:
             return Expected<U, E>(unexpected(cpp26::forward<Self>(self).error()));
         }
     }
+public:
+    template<class Fn> [[nodiscard]] constexpr auto transform(Fn&& fn) & noexcept {
+        return transform_impl(*this,cpp26::forward<Fn>(fn));
+    }
+    template<class Fn> [[nodiscard]] constexpr auto transform(Fn&& fn) const & noexcept {
+        return transform_impl(*this,cpp26::forward<Fn>(fn));
+    }
+    template<class Fn> [[nodiscard]] constexpr auto transform(Fn&& fn) && noexcept {
+        return transform_impl(cpp26::move(*this),cpp26::forward<Fn>(fn));
+    }
+    template<class Fn> [[nodiscard]] constexpr auto transform(Fn&& fn) const && noexcept {
+        return transform_impl(cpp26::move(*this),cpp26::forward<Fn>(fn));
+    }
 
+private:
     template<class Self, class Fn>
-    [[nodiscard]] constexpr auto or_else(this Self&& self, Fn&& fn) noexcept {
+    static constexpr auto or_else_impl(Self&& self, Fn&& fn) noexcept {
         using Ret = remove_cvref_t<decltype(fn(cpp26::forward<Self>(self).error()))>;
         if (self.has_val_) return Ret(cpp26::forward<Self>(self).value());
         return fn(cpp26::forward<Self>(self).error());
     }
+public:
+    template<class Fn> [[nodiscard]] constexpr auto or_else(Fn&& fn) & noexcept {
+        return or_else_impl(*this,cpp26::forward<Fn>(fn));
+    }
+    template<class Fn> [[nodiscard]] constexpr auto or_else(Fn&& fn) const & noexcept {
+        return or_else_impl(*this,cpp26::forward<Fn>(fn));
+    }
+    template<class Fn> [[nodiscard]] constexpr auto or_else(Fn&& fn) && noexcept {
+        return or_else_impl(cpp26::move(*this),cpp26::forward<Fn>(fn));
+    }
+    template<class Fn> [[nodiscard]] constexpr auto or_else(Fn&& fn) const && noexcept {
+        return or_else_impl(cpp26::move(*this),cpp26::forward<Fn>(fn));
+    }
 
+private:
     template<class Self, class Fn>
-    [[nodiscard]] constexpr auto transform_error(this Self&& self, Fn&& fn) noexcept {
+    static constexpr auto transform_error_impl(Self&& self, Fn&& fn) noexcept {
         using G = remove_cvref_t<decltype(fn(cpp26::forward<Self>(self).error()))>;
         if (self.has_val_) return Expected<T, G>(cpp26::forward<Self>(self).value());
         return Expected<T, G>(unexpected(fn(cpp26::forward<Self>(self).error())));
+    }
+public:
+    template<class Fn> [[nodiscard]] constexpr auto transform_error(Fn&& fn) & noexcept {
+        return transform_error_impl(*this,cpp26::forward<Fn>(fn));
+    }
+    template<class Fn> [[nodiscard]] constexpr auto transform_error(Fn&& fn) const & noexcept {
+        return transform_error_impl(*this,cpp26::forward<Fn>(fn));
+    }
+    template<class Fn> [[nodiscard]] constexpr auto transform_error(Fn&& fn) && noexcept {
+        return transform_error_impl(cpp26::move(*this),cpp26::forward<Fn>(fn));
+    }
+    template<class Fn> [[nodiscard]] constexpr auto transform_error(Fn&& fn) const && noexcept {
+        return transform_error_impl(cpp26::move(*this),cpp26::forward<Fn>(fn));
     }
 };
 
@@ -554,24 +647,63 @@ public:
     [[nodiscard]] constexpr bool has_value() const noexcept { return has_val_; }
     [[nodiscard]] constexpr explicit operator bool() const noexcept { return has_val_; }
 
-    template<class Self>
-    [[nodiscard]] constexpr auto&& error(this Self&& self) noexcept {
-        RTOS_ASSUME(!self.has_val_);
-        return cpp26::forward<Self>(self).err_;
+    [[nodiscard]] constexpr auto&& error() & noexcept {
+        RTOS_ASSUME(!has_val_);
+        return err_;
+    }
+    [[nodiscard]] constexpr auto&& error() const & noexcept {
+        RTOS_ASSUME(!has_val_);
+        return err_;
+    }
+    [[nodiscard]] constexpr auto&& error() && noexcept {
+        RTOS_ASSUME(!has_val_);
+        return cpp26::move(*this).err_;
+    }
+    [[nodiscard]] constexpr auto&& error() const && noexcept {
+        RTOS_ASSUME(!has_val_);
+        return cpp26::move(*this).err_;
     }
 
+private:
     template<class Self, class Fn>
-    [[nodiscard]] constexpr auto and_then(this Self&& self, Fn&& fn) noexcept {
+    static constexpr auto and_then_impl(Self&& self, Fn&& fn) noexcept {
         using Ret = remove_cvref_t<decltype(fn())>;
         if (self.has_val_) return fn();
         return Ret(unexpected(cpp26::forward<Self>(self).error()));
     }
+public:
+    template<class Fn> [[nodiscard]] constexpr auto and_then(Fn&& fn) & noexcept {
+        return and_then_impl(*this,cpp26::forward<Fn>(fn));
+    }
+    template<class Fn> [[nodiscard]] constexpr auto and_then(Fn&& fn) const & noexcept {
+        return and_then_impl(*this,cpp26::forward<Fn>(fn));
+    }
+    template<class Fn> [[nodiscard]] constexpr auto and_then(Fn&& fn) && noexcept {
+        return and_then_impl(cpp26::move(*this),cpp26::forward<Fn>(fn));
+    }
+    template<class Fn> [[nodiscard]] constexpr auto and_then(Fn&& fn) const && noexcept {
+        return and_then_impl(cpp26::move(*this),cpp26::forward<Fn>(fn));
+    }
 
+private:
     template<class Self, class Fn>
-    [[nodiscard]] constexpr auto or_else(this Self&& self, Fn&& fn) noexcept {
+    static constexpr auto or_else_impl(Self&& self, Fn&& fn) noexcept {
         using Ret = remove_cvref_t<decltype(fn(cpp26::forward<Self>(self).error()))>;
         if (self.has_val_) return Ret{};
         return fn(cpp26::forward<Self>(self).error());
+    }
+public:
+    template<class Fn> [[nodiscard]] constexpr auto or_else(Fn&& fn) & noexcept {
+        return or_else_impl(*this,cpp26::forward<Fn>(fn));
+    }
+    template<class Fn> [[nodiscard]] constexpr auto or_else(Fn&& fn) const & noexcept {
+        return or_else_impl(*this,cpp26::forward<Fn>(fn));
+    }
+    template<class Fn> [[nodiscard]] constexpr auto or_else(Fn&& fn) && noexcept {
+        return or_else_impl(cpp26::move(*this),cpp26::forward<Fn>(fn));
+    }
+    template<class Fn> [[nodiscard]] constexpr auto or_else(Fn&& fn) const && noexcept {
+        return or_else_impl(cpp26::move(*this),cpp26::forward<Fn>(fn));
     }
 };
 

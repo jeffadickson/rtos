@@ -2,6 +2,15 @@ ENTRY(_start)
 SECTIONS {
   . = image_base;
   .text : { KEEP(*(.text.boot)) *(.text .text.*) }
+  .user_text : {
+    _user_start = .;
+    KEEP(*(.user_first))
+    KEEP(*(.user_text .user_text.*))
+    _user_end = .;
+    . = _user_end == _user_start ? . : ALIGN(4096);
+  }
+  ASSERT(_user_end - _user_start <= 4096, "User text exceeds one page")
+  PROVIDE(__global_pointer$ = . + 0x800);
   .rodata : { *(.rodata .rodata.*) }
   .data : { *(.data .data.* .sdata .sdata.*) }
   .preinit_array : { KEEP(*(.preinit_array*)) }

@@ -82,3 +82,7 @@ inline uint32_t* initialize_context(void* stack, size_t bytes, void (*entry)()) 
 }
 }
 #endif
+
+#if RTOS_USER_MODE && defined(__aarch64__)
+#include "mmu.hpp"
+#endif

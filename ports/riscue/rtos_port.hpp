@@ -1,6 +1,9 @@
 #pragma once
 #include <stddef.h>
 #include <stdint.h>
+#if RTOS_CLIC_BASE
+#include "rtos_clic.hpp"
+#endif
 extern "C" void rtos_vector();
 extern "C" char _stack_top[];
 namespace rtos::port {
@@ -57,6 +60,16 @@ inline uint32_t* initialize_context(void* stack,size_t bytes,void (*entry)()) {
     frame[32]=reinterpret_cast<uintptr_t>(entry); frame[33]=0x1880u;
     return frame;
 }
+#if RTOS_CLIC_BASE
+// Hardware fetches a function pointer per source. All slots enter the
+// same full integer save routine and dispatch by the hardware mcause ID.
+alignas(4096) inline constinit void (*clic_vectors[RTOS_IRQ_LINES])(){};
+inline void enable_clic(unsigned id,uint8_t level) {
+    if (!detail::enable_vector(reinterpret_cast<volatile uint8_t*>(RTOS_CLIC_BASE),
+                               RTOS_IRQ_LINES,id,level)) halt();
+    asm volatile("fence iorw,iorw" ::: "memory");
+}
+#endif
 /// Set the dedicated trap stack in mscratch and aligned direct mtvec.
 inline void install_vector() {
 #if RTOS_CPU_COUNT > 1
@@ -65,12 +78,25 @@ inline void install_vector() {
 #else
     asm volatile("csrw mscratch, %0" :: "r"(_stack_top) : "memory");
 #endif
+#if RTOS_CLIC_BASE
+    for (auto& vector : clic_vectors) vector = &rtos_vector;
+    const uintptr_t base = reinterpret_cast<uintptr_t>(&rtos_vector) | 3u;
+    uintptr_t vector, table;
+    asm volatile("fence rw,rw\ncsrw mtvec,%2\ncsrw 0x307,%3\ncsrr %0,mtvec\ncsrr %1,0x307"
+                 : "=r"(vector),"=r"(table) : "r"(base),"r"(clic_vectors) : "memory");
+    if (vector != base || table != reinterpret_cast<uintptr_t>(clic_vectors)) halt();
+#else
     asm volatile("csrw mtvec, %0" :: "r"(&rtos_vector) : "memory");
+#endif
 }
 /// Enable MTIE (bit 7); external interrupts remain masked unless explicitly enabled.
 inline void enable_timer() {
+#if RTOS_CLIC_BASE
+    enable_clic(7,255);
+#else
     constexpr unsigned mask = 0x80u | (RTOS_SMP ? 8u : 0u); // MSIE for remote rescheduling.
     asm volatile("csrs mie, %0" :: "r"(mask) : "memory");
+#endif
 }
 /// Enable MEIE (bit 11) for a registered external peripheral IRQ handler.
 inline void enable_external_irq() { asm volatile("csrs mie, %0" :: "r"(0x800u) : "memory"); }
@@ -83,7 +109,13 @@ inline bool is_yield(uint32_t cause) { return cause==11 || (RTOS_USER_MODE && ca
 /// Machine timer: interrupt bit 31 set plus exception code 7.
 inline bool is_tick(uint32_t cause) { return cause==0x80000007u; }
 /// Machine external interrupt: interrupt bit 31 set plus exception code 11.
-inline bool is_external_irq(uint32_t cause) { return cause==0x8000000bu; }
+inline bool is_external_irq(uint32_t cause) {
+#if RTOS_CLIC_BASE
+    return (cause & 0x80000000u) && (cause & 4095u) >= 16;
+#else
+    return cause==0x8000000bu;
+#endif
+}
 /// Skip only ECALL's four bytes; a timer trap retains the interrupted PC.
 inline void resume_after_yield(uint32_t* frame) { frame[32]+=4; }
 }

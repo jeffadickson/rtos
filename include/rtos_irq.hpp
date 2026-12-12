@@ -1,6 +1,6 @@
 #pragma once
 #include "rtos.hpp"
-#if RTOS_IRQ_LINES > 1
+#if RTOS_IRQ_LINES > 1 && !RTOS_CLIC_BASE
 namespace rtos {
 /// Standard PLIC. Supply this hart's enable and threshold register windows.
 /// The caller owns reset, routing and controller-specific fencing.

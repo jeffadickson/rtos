@@ -26,6 +26,9 @@ namespace user {
 #if defined(__riscv)
     register uint32_t a asm("a0") = op, b asm("a1") = value;
     asm volatile("ecall" : "+r"(a) : "r"(b) : "memory");
+#elif defined(__aarch64__)
+    register uint64_t a asm("x0") = op, b asm("x1") = value;
+    asm volatile("svc #0" : "+r"(a) : "r"(b) : "memory");
 #elif defined(__arm__)
     register uint32_t a asm("r0") = op, b asm("r1") = value;
     asm volatile("svc 0" : "+r"(a) : "r"(b) : "memory");

@@ -39,6 +39,10 @@ struct Thread {
 #if RTOS_USER_MODE
     bool user{};
     uint32_t fault_cause{};
+#if defined(__aarch64__)
+    // The shared exception stack must be released before a user task migrates.
+    alignas(16) uint32_t user_frame[68]{};
+#endif
 #endif
 #if RTOS_HW_PROTECT && defined(__riscv)
     // Trap frames live in privileged storage even for a forged user SP.
@@ -130,7 +134,7 @@ bool register_external_irq(IrqHandler handler, void* context = nullptr);
 bool register_external_irq(unsigned line, IrqHandler handler, void* context);
 /// NVIC uses subpriorities 0..3. Routed RV32 sources use board priority encoding.
 bool register_external_irq(unsigned line, IrqHandler handler, void* context, uint8_t priority);
-#if RTOS_IRQ_LINES > 1
+#if RTOS_IRQ_LINES > 1 && !RTOS_CLIC_BASE
 /// Boot-owned controller adapter. Claim returns zero on a spurious interrupt.
 struct IrqController {
     void* device;

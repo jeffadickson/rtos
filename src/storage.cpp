@@ -44,7 +44,7 @@ uint32_t crc32c(const void* data, size_t bytes) {
 // Any 1-bit ECC error flips exactly 1 bit. Any 2-bit error fails both checks -> uncorrectable.
 void hamming256_encode(const uint8_t data[256], uint8_t ecc[3]) {
     RTOS_ASSUME(data != nullptr && ecc != nullptr);
-    const Hamming256Code code = Hamming256Codec{}(cpp26::Span<const uint8_t, 256uz>(data, 256uz));
+    const Hamming256Code code = Hamming256Codec{}(cpp26::Span<const uint8_t, size_t{256}>(data, size_t{256}));
     ecc[0] = code.bytes[0];
     ecc[1] = code.bytes[1];
     ecc[2] = code.bytes[2];
