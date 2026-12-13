@@ -17,6 +17,10 @@ qemu-system-aarch64 and qemu-system-riscv32 on PATH.
 
 The default builds arm-amp, arm-smp, rv-amp and rv-smp. Select one mode
 with ``-DRTOS_MULTIPROCESSING=amp`` or ``-DRTOS_MULTIPROCESSING=smp``.
+Fresh builds use ``RTOS_SMP_PARK=AUTO`` for interrupt-assisted SMP handoff.
+AMP always excludes the gate. Explicit ON requires an SMP image. Use
+``-DRTOS_SMP_PARK:STRING=AUTO`` to migrate an old BOOL cache or
+``-DRTOS_SMP_PARK=OFF`` to reproduce spin-only behavior.
 Set ``app`` to an absolute source path defining the C-linkage entry
 ``void multicore_main(unsigned cpu)``. Returning halts that CPU. CTest
 expects the example's UART marker within ten seconds.
@@ -465,8 +469,8 @@ A waiting vCPU can consume its execution window while the CPU holding
 the gate is descheduled. There is no evidence here that changing file
 or packet handling would resolve this scheduling problem.
 
-The default remains the FIFO spin gate. Configure RTOS_SMP_PARK=ON to
-try the interrupt-assisted gate in the SMP images only. Keep the 7000
+In the historical comparisons below, default means the FIFO spin gate
+and assisted means the original interrupt-assisted gate. Keep the 7000
 guest ticks and ten-second CTest timeout. A passing functional replay
 does not establish a worst-case bound. Never use this protocol with
 more than two participants, unmasked local IRQs, CPU removal, a shared
@@ -581,7 +585,7 @@ RV32 AMP        2.221        2.398
 ==============  ===========  ===========
 
 The assisted path was slower for both SMP workloads. Identical AMP
-images also show variation. Keep the default gate for ordinary runs.
+images also show variation.
 This shorter sample cannot establish a change in rare failure rates.
 
 **Initial limitations.** With both virtual CPUs pinned to one host CPU
@@ -692,8 +696,57 @@ AArch64 AMP     1.824        1.657
 RV32 AMP        2.478        2.458
 ==============  ===========  ===========
 
-Other jobs ran concurrently. Keep NXR-SIM-SMP-003 in draft and
-assistance opt-in. Ordinary SMP completions were slower on average.
-The constrained result warrants a longer paired soak before considering
-any default change. This sample cannot establish the rare failure rate
+Other jobs ran concurrently. Keep NXR-SIM-SMP-003 in draft.
+Ordinary SMP completions were slower on average.
+This sample cannot establish the rare failure rate
 or hardware timing.
+
+QEMU SMP handoff and reschedule verification, 2026-12-12
+--------------------------------------------------------
+
+For NXR-SIM-SMP-003 and NXR-SERVICE-009, AUTO now parks a waiting
+CPU once both local interrupt interfaces are ready. A spinning waiter
+can consume host time needed by the owner. The 7000-tick guest deadline
+and ten-second host timeout are unchanged. OFF retains spin-only behavior.
+
+The ready set holds the actual work. While holding the gate, the sender
+signals only the first outstanding request per destination. The handler
+clears the latch under that gate before selection. Later changes can
+signal again even before interrupt return. ARM SGI 2 still wakes a waiter
+independently of SGI 1. RV32 retains an asserted scheduler MSIP when
+finishing a gate wait. Neither port counts notifications as jobs.
+
+Tested on base a50d50e with this change, Clang 19.1.1 and QEMU 8.2.2
+under WSL. Use the I/O configuration above with AUTO and OFF in separate
+trees for both user modes. For each gate launch the four SMP cases
+concurrently with the ordinary CTest arguments and
+``-accel tcg,thread=multi``, first under ``taskset -c 4-7``, then
+unpinned. Alternate gate order for six rounds starting with AUTO.
+Median wall times below use nearest rank among successful boots.
+
+============  ==============  ==============  ==============
+Gate          CPUs 4 to 7     Unpinned        Unpinned median
+============  ==============  ==============  ==============
+AUTO          24/24           24/24           1.97 s
+OFF           0/24            24/24           0.73 s
+============  ==============  ==============  ==============
+
+All 24 restricted OFF cases reported guest deadlines. AUTO also passed
+40/40 serial boots pinned to host CPU 0 (ten per SMP case), 20/20 I/O
+CTest cases and 60/60 additional serialized replays at shifts 3 to 5.
+Stock examples passed 88/88. Static ELF audits passed 28/28. Four old
+OFF and eight AMP binary images matched byte for byte. Four invalid
+configurations were rejected, including explicit ON with AMP alone.
+
+In separate instrumented ARM replays, sample SGI 1 pending sources after
+handler acknowledgement under the gate. At shift 5 the previous assisted
+build saw 2 repeats with user mode and 122 without. The new build saw
+zero across six cases. All twelve boots passed. This isolates repeat
+signalling. It does not attribute the spin-only misses to those repeats.
+
+Host CTest passed 57/57. The gate test includes 50000 randomized latch
+events (MT19937 seed 0x51a1). Clang coverage for src/dual_gate.hpp was
+38/38 lines and 20/20 branches. Nine of ten deliberate mutations hit
+assertions and one timed out at six seconds. Guest interrupt paths have
+no coverage instrumentation. No byte fuzzing was performed. This short
+comparison leaves the 69-minute recurrence rate and hardware timing open.

@@ -36,8 +36,16 @@ endif()
 set(app "" CACHE FILEPATH "Optional application defining multicore_main")
 option(RTOS_IO_STRESS "Run combined JournalFs and Ethernet services on simulated devices" OFF)
 option(RTOS_SMP_CONTENTION_TESTS "Replay SMP I/O with serialized vCPUs and three timer phases" OFF)
-option(RTOS_SMP_PARK "Experimental two-CPU interrupt-assisted ticket handoff" OFF)
-if(RTOS_SMP_PARK AND RTOS_MULTIPROCESSING STREQUAL "amp")
+set(RTOS_SMP_PARK AUTO CACHE STRING "Interrupt-assisted SMP handoff: AUTO, ON or OFF")
+set_property(CACHE RTOS_SMP_PARK PROPERTY STRINGS AUTO ON OFF)
+# Resolve AUTO per configuration so switching to AMP in the same build
+# tree cannot inherit an explicit SMP requirement. Preserve old BOOL caches.
+string(TOUPPER "${RTOS_SMP_PARK}" park_mode)
+if(park_mode STREQUAL "AUTO")
+  set(park_mode ON)
+elseif(NOT park_mode MATCHES "^(ON|OFF|YES|NO|TRUE|FALSE|1|0)$")
+  message(FATAL_ERROR "Choose AUTO, ON or OFF for RTOS_SMP_PARK")
+elseif(park_mode AND RTOS_MULTIPROCESSING STREQUAL "amp")
   message(FATAL_ERROR "Interrupt-assisted handoff requires SMP")
 endif()
 if(RTOS_SMP_CONTENTION_TESTS AND (NOT RTOS_IO_STRESS OR RTOS_MULTIPROCESSING STREQUAL "amp"))
@@ -113,7 +121,7 @@ foreach(arch IN ITEMS arm rv)
         -DRTOS_USER_IO=$<AND:$<BOOL:${RTOS_IO_STRESS}>,$<BOOL:${RTOS_USER_MODE}>>
         -DSECONDARY=$<STREQUAL:${image},secondary> -DRTOS_AMP_WARM_BOOT=${warm_boot}
         -DRTOS_SMP=$<STREQUAL:${mode},smp> -DRTOS_AMP=$<STREQUAL:${mode},amp>
-        -DRTOS_SMP_PARK=$<AND:$<BOOL:${RTOS_SMP_PARK}>,$<STREQUAL:${mode},smp>>
+        -DRTOS_SMP_PARK=$<AND:$<BOOL:${park_mode}>,$<STREQUAL:${mode},smp>>
         -I. -I${root}/include -I${root}/src ${sources}
         -Wl,--defsym=image_base=${origin},--defsym=peer_base=${peer},--defsym=mail_base=${mail},-T,link.ld -o ${CMAKE_CURRENT_BINARY_DIR}/${name}.elf
       COMMAND ${OBJCOPY} -O binary ${CMAKE_CURRENT_BINARY_DIR}/${name}.elf ${CMAKE_CURRENT_BINARY_DIR}/${name}.bin

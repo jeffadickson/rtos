@@ -1,6 +1,24 @@
 #pragma once
 
 namespace rtos::detail {
+/// One scheduler request per destination, accessed only by the gate owner.
+/// The ready set holds the work. One selection observes every change made
+/// before the handler acquires the gate, even if the IPI is already active.
+class RescheduleLatch {
+    bool outstanding{};
+public:
+    /// True only when the caller must assert the controller interrupt.
+    bool request() {
+        if (outstanding) return false;
+        outstanding = true;
+        return true;
+    }
+    /// Clear under the gate before selection, never at interrupt return.
+    void acknowledge() { outstanding = false; }
+    /// RV32 also uses an asserted scheduler MSIP to wake a parked hart.
+    bool pending() const { return outstanding; }
+};
+
 /// FIFO gate for exactly two non-recursive callers with interrupts masked.
 /// Only the other CPU can be waiting. The high bit and the serving ticket
 /// share one modification order so unlock cannot miss a newly parked peer.

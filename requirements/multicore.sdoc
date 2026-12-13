@@ -84,7 +84,7 @@ UID: NXR-SIM-SMP-003
 STATUS: Draft
 TITLE: Interrupt-assisted handoff for the two-CPU simulator
 STATEMENT: >>>
-Inferred from NXR-SIM-SMP-001 and NXR-SERVICE-009. An optional gate on
+Inferred from NXR-SIM-SMP-001 and NXR-SERVICE-009. The default SMP gate on
 the two-CPU virt targets shall keep FIFO ownership, preserve legitimate
 reschedule requests and avoid missing a release during wait registration.
 It shall allow an immediate requeue and ticket wrap, and keep local IRQs
@@ -92,7 +92,11 @@ masked through handoff. Until both CPUs have enabled their local wake
 paths, contenders shall poll without losing their tickets. The owner
 shall publish the grant before sending a new wake. A parked CPU shall
 observe ownership and the pending level before completing its wait.
-It shall leave default and AMP builds unchanged.
+It shall combine repeated scheduler requests for one destination until
+the handler holds the gate and acknowledges the request before selection.
+A request after that selection and gate release shall signal again even
+if interrupt return is still pending. AMP shall remain unchanged and
+explicit OFF shall retain the FIFO spin gate.
 Implementation in src/dual_gate.hpp, src/kernel.cpp and ports/multicore.
 Verification in tests/dual_gate.cpp and the multicore and I/O stress
 examples. Evidence and unresolved timing limits in docs/multicore.rst.

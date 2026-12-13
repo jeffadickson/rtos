@@ -302,6 +302,13 @@ the affinity controls as part of these counts.
    ctest --test-dir "$build" -j2 --output-on-failure
 
 
+.. note::
+
+   In the historical results below, default means spin-only and assisted
+   means the earlier interrupt-assisted implementation. The recommendations
+   describe those builds. See :doc:`multicore` for the current SMP default
+   and the procedure for upgrading existing caches.
+
 **69-minute result, 2026-12-12.** The window ran from 19:27:46 UTC
 through 20:36:46 UTC. The final batch drained by 20:36:48.43 UTC.
 The two unpinned loops completed 1714 privileged and 1634 protected

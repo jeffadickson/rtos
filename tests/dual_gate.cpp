@@ -66,9 +66,44 @@ struct Bell {
     }
 };
 using Gate=rtos::detail::DualGate<Bell>;
+
+// The controller can accept an SGI before the scheduler acquires the gate.
+// The first selection covers all updates up to that point. A later update
+// must generate another notification even if the first EOI is outstanding.
+void reschedule_requests() {
+    rtos::detail::RescheduleLatch dest[2]{};
+    assert(dest[1].request());
+    assert(!dest[1].request()); // first handler waiting for the gate
+    assert(dest[0].request());
+    dest[1].acknowledge();      // under the gate, before selection
+    assert(dest[0].pending() && !dest[1].pending());
+    assert(dest[1].request());  // after unlock, before interrupt return
+    assert(!dest[1].request());
+    dest[1].acknowledge();
+    dest[0].acknowledge();
+
+    // Independent oracle: the last selection must cover every ready-set
+    // change preceding it. Include bursts and acknowledgements with no work.
+    unsigned ready[2]{}, selected[2]{};
+    std::mt19937 random(0x51a1u);
+    for(unsigned i=0;i<50000;++i) {
+        const unsigned id=random()&1u;
+        if(random()%4) {
+            const bool notify=dest[id].request();
+            assert(notify==(ready[id]==selected[id]));
+            ++ready[id];
+        } else {
+            dest[id].acknowledge();
+            selected[id]=ready[id];
+        }
+        for(unsigned j=0;j<2;++j)
+            assert(dest[j].pending()==(ready[j]!=selected[j]));
+    }
+}
 }
 
 int main() {
+    reschedule_requests();
     // register_hooks can contend with the running peer before the second
     // CPU has an interrupt interface. No interrupt may be used in this phase.
     Gate boot;

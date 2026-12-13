@@ -6,7 +6,9 @@ snapshots with CPU residency counters. Inline assembly handles CSR operations;
 a small `.S` boundary preserves all registers during preemption.
 
 For two-core simulation, configure a fresh Ninja build with
-`-DRTOS_TARGET_ID=qemu-virt-dual`. See [dual-core setup and verification](docs/multicore.rst)
+`-DRTOS_TARGET_ID=qemu-virt-dual`. SMP uses interrupt-assisted handoff by
+default. To update an existing build with a cached OFF setting, reconfigure
+with `-DRTOS_SMP_PARK:STRING=AUTO`. See [dual-core setup and verification](docs/multicore.rst)
 for the toolchain, application entry point and current limits.
 
 For single-CPU Cortex-M3 MPU and RV32 PMP examples use

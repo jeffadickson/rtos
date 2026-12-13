@@ -1,25 +1,26 @@
 #pragma once
 // QEMU virt, two coherent CPUs, integer context only. The RISC-V build
 // reuses the complete RV32 machine-mode frame and CLINT interface.
+#if RTOS_SMP && RTOS_SMP_PARK
+#include "dual_gate.hpp"
+namespace rtos::port {
+inline constinit detail::RescheduleLatch requests[2]{};
+}
+#endif
 #if defined(__riscv)
 #include "../riscue/rtos_port.hpp"
 namespace rtos::port {
 inline bool is_ipi(uint32_t cause) { return cause == 0x80000003u; }
-#if RTOS_SMP && RTOS_SMP_PARK
-// MSIP carries both wakeups and scheduler requests. Only the gate owner
-// accesses this shadow, including when acknowledging a reschedule trap.
-inline constinit bool reschedule_pending[2]{};
-#endif
 inline void send_ipi(unsigned cpu) {
 #if RTOS_SMP && RTOS_SMP_PARK
-    reschedule_pending[cpu] = true;
+    if (!requests[cpu].request()) return;
 #endif
     asm volatile("fence rw,ow" ::: "memory");
     reinterpret_cast<volatile uint32_t*>(0x02000000)[cpu] = 1;
 }
 inline void ack_ipi() {
 #if RTOS_SMP && RTOS_SMP_PARK
-    reschedule_pending[cpu_id()] = false;
+    requests[cpu_id()].acknowledge();
 #endif
     reinterpret_cast<volatile uint32_t*>(0x02000000)[cpu_id()] = 0;
     asm volatile("fence ow,rw" ::: "memory");
@@ -35,7 +36,7 @@ struct GateBell {
     static void wait() { asm volatile("wfi" ::: "memory"); }
     // A real MSIP remains asserted until its handler acquires the gate.
     // Do not issue a second, potentially late, wake behind that handler.
-    static bool needs_signal() { return !reschedule_pending[cpu_id() ^ 1u]; }
+    static bool needs_signal() { return !requests[cpu_id() ^ 1u].pending(); }
     static bool pending() {
         asm volatile("fence r,i" ::: "memory");
         return reinterpret_cast<volatile uint32_t*>(0x02000000)[cpu_id()] & 1u;
@@ -45,7 +46,7 @@ struct GateBell {
         reinterpret_cast<volatile uint32_t*>(0x02000000)[cpu_id() ^ 1u] = 1;
     }
     static void finish(unsigned saved) {
-        if (!reschedule_pending[cpu_id()]) ack_ipi();
+        if (!requests[cpu_id()].pending()) ack_ipi();
         asm volatile("csrw mie,%0" :: "r"(saved) : "memory");
     }
 };
@@ -103,11 +104,20 @@ inline void install_vector() {
 }
 // GICv2 SGI 1 is dedicated to remote rescheduling. EOI uses the full IAR.
 inline void send_ipi(unsigned cpu) {
+#if RTOS_SMP && RTOS_SMP_PARK
+    // SGI 1 may already be active while its handler queues for the gate.
+    // SGI 2 remains independent and must still wake a parked handler.
+    if (!requests[cpu].request()) return;
+#endif
     asm volatile("dsb ishst" ::: "memory");
     reg(0x08000f00) = (1u << (16+cpu)) | 1u;
 }
 inline bool is_ipi(uint32_t cause) { return cause == 1; }
-inline void ack_ipi() {}
+inline void ack_ipi() {
+#if RTOS_SMP && RTOS_SMP_PARK
+    requests[cpu_id()].acknowledge();
+#endif
+}
 #if RTOS_SMP && RTOS_SMP_PARK
 struct GateBell {
     static unsigned prepare() {
