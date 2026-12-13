@@ -885,6 +885,136 @@ equalizing client priorities repaired the overload failure. To
 investigate the latter delay, follow remote ready publication through
 IPI delivery and the destination CPU's next opportunity to schedule.
 
+Remote wake-up through the first eligible decision, 2026-12-12
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+At 95b4fa2 use the same dual I/O configurations, Clang 19.1.1 and
+QEMU 8.2.2 on the 12-logical-CPU WSL host. Keep the 7000-tick
+deadline and ten-second external timeout. Repeat the four orders
+from the extended comparison once. Unmodified images passed 16/16
+each in A (default unpinned), B (assisted unpinned) and C (assisted
+on logical CPUs 4 through 7). D (default on the same four CPUs)
+passed 4/16. The eight input image hashes verified.
+
+**Attribution.** In a disposable SMP-only build at the same revision,
+track each pinned priority-4 service made ready by the opposite CPU
+following a one-tick sleep. One record per destination suffices
+because this workload pins exactly one service to each CPU. Under
+the gate record when the scheduler publishes readiness, the beginning
+and end of its first reschedule write, and when the sender reaches
+the outer release. On the destination record trap entry, grant and
+the first eligible selection. An unrelated API entry is not a
+scheduling decision. Snapshot both CPU rows under the gate before
+printing. An unfinished wake at shutdown is outside the sample.
+
+Classify decisions taking at least 10 ms from readiness as late.
+When the receiving trap overlaps the sender, attribute the overlap
+through the pre-unlock sample to the sender. Count the remaining
+time to grant from the later of that sample and destination trap
+entry. This includes the sender's actual unlock and any descheduling.
+The trap may be an unrelated timer. A request does not establish
+which interrupt caused the next decision.
+
+=====  ======  =========  ======  ============  =========  =========
+Case   Passes  Decisions  Late    Already in    Timer      IPI
+=====  ======  =========  ======  ============  =========  =========
+A      16/16   6326       2       0             1          1
+B      16/16   10628      18      3             5          13
+C      16/16   9194       2       1             2          0
+D      0/16    1504       62      43            46         16
+=====  ======  =========  ======  ============  =========  =========
+
+All 128 destination rows passed event ordering, reason totals and
+duration checks. The last three columns cover late decisions only.
+Already in means the destination reached C++ trap entry by the time
+the service became ready. Timer and IPI classify the deciding trap.
+Each late decision selected the service immediately. In D, 70.17%
+of aggregate late delay was in the remaining interval to gate grant
+(77.79% on ARM and 64.42% on RV32). Only one D event had both an
+IPI entry after the write and at least 10 ms between write completion
+and entry. The worst D event was different. In round four on protected
+RV32, CPU 1 took 34.429 ms to select the service, including 33.756 ms
+after acquiring the gate. Host time off CPU is included. This is not
+a measurement of uninterrupted kernel execution.
+
+**Suppressing repeated requests.** Use a volatile byte to select
+one of four policies in probe builds. Policy 0 observes only. Policy
+1 skips sending to a CPU which has announced trap entry and has yet
+to acquire the gate. It clears the announcement under the gate.
+Policy 2 skips sending if a gate-protected request flag is still set
+from an earlier send. The destination clears it in the IPI handler.
+Policy 3 applies both tests in that order. Do not suppress the
+separate gate handoff. This experiment does not establish a safe
+general coalescing protocol.
+
+Each of the 24 flat binary comparisons against policy 0 showed
+exactly one changed byte. For each gate and policy run four SMP
+guests at once (both user profiles on ARM and RV32) on CPUs 4 through
+7. Run the default gate first in each round. For each gate use policy
+orders 0132, 1203, 2310 and 3021 in successive rounds. Repeat the
+three serialized icount shifts separately on CPU 10. Compare only
+within a probe family. Other jobs shared the host and changed load.
+
+All 256 destination rows in the loaded policy trial passed consistency
+checks. Attempts count scheduler requests across both gates, before
+applying the policy. Writes count actual calls to send_ipi. Clear
+counts IPI handlers that saw the software request flag already clear.
+In each policy the default missed 16/16 and the assisted gate passed
+16/16. Process timing and the number of requests varied between runs.
+
+========  =========  ======  ======  ========
+Policy    Attempts   Writes  Clear   RV clear
+========  =========  ======  ======  ========
+0         20849      20849   300     0
+1         21499      17344   49      0
+2         19775      10318   0       0
+3         19451      7439    0       0
+========  =========  ======  ======  ========
+
+The clear-flag cases were all on ARM. In ports/multicore/arm.S the
+CPU reads the interrupt acknowledge register before calling rtos_trap.
+It writes end-of-interrupt after rtos_trap returns. The software flag
+is cleared inside the handler after acquiring the gate. A second SGI
+can therefore become pending while the first is active.
+
+**ARM confirmation.** Read the banked SGI 1 source byte in
+GICD_SPENDSGIR0 inside the active reschedule handler, while holding
+the gate and before end-of-interrupt. Remember the result separately
+on each CPU. On the next rescheduling interrupt compare the previous
+observation with the current request flag. Use the protected and
+privileged profiles together on CPUs 0 and 1 (two ARM guests in
+total). Run four rounds, assisted then default, alternating policy
+order 0 and 2. In a separate pass run each image serially on CPU 11
+with single-thread TCG and icount shifts 3, 4 and 5.
+
+With policy 0 the preceding handler had seen a second pending SGI
+in all 464 loaded clear-flag cases (238 default and 226 assisted)
+and all 303 serialized cases. Policy 2 recorded neither pending
+duplicates nor clear-flag cases. All four ARM flat binary comparisons
+differed in one byte. The loaded default passed 2/8 with policy 0
+and 0/8 with policy 2. In the serialized ARM subset default passed
+5/6 and 4/6 respectively. Assisted passed all 28 in this confirmation.
+
+In the separate four-policy serialized comparison, default passed
+7/12, 8/12, 7/12 and 7/12 in policy order. Assisted passed all 48.
+All 48 probe ELFs passed the static allocator and initializer symbol
+audit and regenerated their corresponding flat images byte for byte.
+These are experimental builds. The timing reads and host workload
+can alter execution. Repeated interrupts are real in this simulation
+but suppressing them did not repair the overloaded default gate.
+Keep production scheduling and IRQ behavior unchanged. Before adopting
+coalescing, verify progress for wake requests that arrive after
+selection but before interrupt return, including the shared RV32 MSIP
+path. NXR-SIM-SMP-003 and NXR-SERVICE-009 remain draft.
+
+The 408 primary logs above contain 280 passes and 128 deadline
+failures, with no unclassified exits. Do not pool them to estimate
+a failure rate. Separately, reapplying the diagnostic patches in a
+clean scratch copy reproduced both protected ARM policy-2 SGI images
+byte for byte. Six new serialized boots (two gates by three shifts)
+reproduced all recorded counters and outcomes, including the default
+shift-4 miss at tick 7007. These replays are outside the 408.
+
 Protocol reuse trial
 ~~~~~~~~~~~~~~~~~~~~
 
