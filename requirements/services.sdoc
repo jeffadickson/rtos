@@ -92,3 +92,18 @@ Implementation and verification in examples/io_stress.cpp. Evidence
 and reproduction steps in docs/services.rst. This diagnostic does not
 establish a guaranteed completion time on an oversubscribed simulator.
 <<<
+
+[REQUIREMENT]
+UID: NXR-SERVICE-010
+STATUS: Draft
+TITLE: Reproduce AMP I/O with a controlled virtual clock
+STATEMENT: >>>
+Inferred from issue 5 and NXR-SERVICE-009. An optional AMP replay shall
+boot the same primary and peer images as the ordinary two-CPU I/O test
+at instruction-count shifts 3, 4 and 5. It shall retain the terminal
+checks and both time limits, leave the elapsed-time cases enabled, and
+reject configurations without AMP or the I/O workload.
+Implementation and CTest registration in ports/multicore/CMakeLists.txt.
+Verification by arm-amp-icount-* and rv-amp-icount-* plus configuration
+and missing-peer checks documented in docs/services.rst.
+<<<

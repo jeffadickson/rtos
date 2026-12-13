@@ -1,0 +1,82 @@
+using System.Diagnostics;
+using System.Buffers.Binary;
+using System.Security.Cryptography;
+using System.Globalization;
+using System.Text;
+using Microsoft.Win32.SafeHandles;
+// Offline investigation of two specific debug images. Refuse all other layouts.
+if (!OperatingSystem.IsLinux() || args.Length!=3 || !Directory.Exists(args[0]) ||
+    !Directory.Exists(args[1]) || !int.TryParse(args[2],out int count) || count is <1 or >16) return 2;
+string profile=Path.GetFullPath(args[0]), output=Path.GetFullPath(args[1]);
+if(!output.StartsWith("/dev/shm/",StringComparison.Ordinal) ||
+    output.Any(c=>!char.IsAsciiLetterOrDigit(c) && !"/.-_".Contains(c)) ||
+    Directory.EnumerateFileSystemEntries(output).Any())return 2;
+string[] images={"rv-amp.elf","rv-amp-peer.elf"};
+string[] hashes={"63B0FDDA403ECBEFEEA65EFBE7700121222E9C84D2E701164DB999E3E8104B15","F5B4537FEE4471A79152BE3275C7BAE21D9950503C0821841A6D0E0BA78296DE"};
+for(int i=0;i<images.Length;i++){
+    string dst=Path.Combine(output,images[i]);
+    File.Copy(Path.Combine(profile,images[i]),dst);
+    if(Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(dst)))!=hashes[i])return 3;
+}
+Directory.SetCurrentDirectory(output);
+StringBuilder fixture=new();
+for(int i=0;i<count;i++){
+    fixture.AppendLine($"add_test(rv{i} /usr/bin/taskset -c 4 /usr/bin/qemu-system-riscv32 -name guest=case{i},debug-threads=on -pidfile {output}/pid{i} -M virt,memory-backend=ram -object memory-backend-file,id=ram,size=128M,mem-path={output}/ram{i},share=on -bios none -device loader,file=rv-amp-peer.elf -smp 2 -nic none -display none -monitor none -serial stdio -kernel rv-amp.elf)");
+    fixture.AppendLine($"set_tests_properties(rv{i} PROPERTIES PASS_REGULAR_EXPRESSION \"NexRT PASS\" FAIL_REGULAR_EXPRESSION \"NexRT FAIL\" TIMEOUT 10)");
+}
+File.WriteAllText("CTestTestfile.cmake",fixture.ToString());
+var time=Stopwatch.StartNew();
+using var proc=Process.Start(new ProcessStartInfo("ctest",$"-V -j{count}"){RedirectStandardOutput=true,UseShellExecute=false})!;
+var end=proc.WaitForExitAsync();
+var samples=Enumerable.Range(0,count).Select(Sample).ToArray();
+while(await proc.StandardOutput.ReadLineAsync() is {} line)Console.WriteLine($"{time.ElapsedMilliseconds} {line}");
+await end;
+await Task.WhenAll(samples);
+return proc.ExitCode;
+
+async Task Sample(int id){
+    using var trace=new StreamWriter($"{id}.csv");
+    trace.WriteLine("ms,tick0,tick1,reply,consumed,sent,received,fs,net,p0,p1,remote,reporting,run0,wait0,run1,wait1");
+    string?[] stat=new string?[2];
+    byte[] record=new byte[544];
+    string mem=$"ram{id}";
+    while(!File.Exists(mem)||new FileInfo(mem).Length!=(128L<<20)){
+        if(end.IsCompleted)throw new IOException("No complete guest memory mapping");
+        await Task.WhenAny(end,Task.Delay(10));
+    }
+    using var ram=File.OpenHandle(mem,FileMode.Open,FileAccess.Read,FileShare.ReadWrite);
+    do{
+        if(stat.Contains(null)&&File.Exists($"pid{id}")){
+            try{
+                if(int.TryParse(File.ReadAllText($"pid{id}"),out int pid)){
+                    string tasks=$"/proc/{pid}/task";
+                    if(Directory.Exists(tasks))foreach(var thread in Directory.EnumerateDirectories(tasks)){
+                        var name=File.ReadAllText(thread+"/comm").Trim();
+                        for(int i=0;i<2;i++)if(name==$"CPU {i}/TCG")stat[i]=thread+"/schedstat";
+                    }
+                }
+            }catch(IOException){}
+        }
+        Snapshot();
+        await Task.WhenAny(end,Task.Delay(20));
+    }while(!end.IsCompleted);
+    Snapshot();
+    // Only remove the run's private temporary RAM after all tests drained.
+    File.Delete(mem);
+    void Snapshot(){
+        // Offsets from the two registries symbols plus Scheduler.now (0x54).
+        // Peer uses registry[1]. Mailbox reads are adjacent samples, not atomic.
+        trace.Write(time.ElapsedMilliseconds);
+        foreach(int address in new[]{0x14b14,0x100ad2c}){
+            if(RandomAccess.Read(ram,record.AsSpan(0,4),address)!=4)throw new IOException();
+            trace.Write(","+BinaryPrimitives.ReadUInt32LittleEndian(record));
+        }
+        if(RandomAccess.Read(ram,record,0x2000000)!=record.Length)throw new IOException();
+        foreach(int offset in new[]{32,64,288,320,520,524,528,532,536,540})trace.Write(","+BinaryPrimitives.ReadUInt32LittleEndian(record.AsSpan(offset)));
+        foreach(string? p in stat){
+            if(p!=null)try{var s=File.ReadAllText(p).Split(' ');trace.Write(","+s[0]+","+s[1]);continue;}catch(IOException){}
+            trace.Write(",,");
+        }
+        trace.WriteLine();
+    }
+}

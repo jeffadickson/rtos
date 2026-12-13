@@ -36,6 +36,7 @@ endif()
 set(app "" CACHE FILEPATH "Optional application defining multicore_main")
 option(RTOS_IO_STRESS "Run combined JournalFs and Ethernet services on simulated devices" OFF)
 option(RTOS_SMP_CONTENTION_TESTS "Replay SMP I/O with serialized vCPUs and three timer phases" OFF)
+option(RTOS_AMP_CONTENTION_TESTS "Replay AMP I/O with serialized vCPUs and three timer phases" OFF)
 set(RTOS_SMP_PARK AUTO CACHE STRING "Interrupt-assisted SMP handoff: AUTO, ON or OFF")
 set_property(CACHE RTOS_SMP_PARK PROPERTY STRINGS AUTO ON OFF)
 # Resolve AUTO per configuration so switching to AMP in the same build
@@ -50,6 +51,9 @@ elseif(park_mode AND RTOS_MULTIPROCESSING STREQUAL "amp")
 endif()
 if(RTOS_SMP_CONTENTION_TESTS AND (NOT RTOS_IO_STRESS OR RTOS_MULTIPROCESSING STREQUAL "amp"))
   message(FATAL_ERROR "Contention tests require SMP and RTOS_IO_STRESS")
+endif()
+if(RTOS_AMP_CONTENTION_TESTS AND (NOT RTOS_IO_STRESS OR RTOS_MULTIPROCESSING STREQUAL "smp"))
+  message(FATAL_ERROR "AMP contention tests require AMP and RTOS_IO_STRESS")
 endif()
 if(RTOS_IO_STRESS)
   if(app)
@@ -130,18 +134,20 @@ foreach(arch IN ITEMS arm rv)
     endforeach()
     set(name ${arch}-${mode})
     add_custom_target(${name} ALL DEPENDS ${outputs})
-    add_test(NAME ${name} COMMAND ${qemu} ${load_peer} -smp 2 -nic none -display none -monitor none -serial stdio
-      -kernel ${name}.$<IF:$<STREQUAL:${arch},arm>,bin,elf>)
+    # Keep peer loading and image selection identical across clock modes.
+    set(machine ${qemu} ${load_peer} -smp 2 -nic none -display none -monitor none -serial stdio)
+    set(kernel_image ${name}.$<IF:$<STREQUAL:${arch},arm>,bin,elf>)
+    add_test(NAME ${name} COMMAND ${machine} -kernel ${kernel_image})
     set_tests_properties(${name} PROPERTIES TIMEOUT 10 PASS_REGULAR_EXPRESSION "NexRT PASS"
         FAIL_REGULAR_EXPRESSION "NexRT FAIL")
     # Exercise contention independently of how many host CPUs are available.
     # The firmware and its 7000-tick limit are identical to the normal test.
-    if(RTOS_SMP_CONTENTION_TESTS AND mode STREQUAL smp)
+    if((RTOS_SMP_CONTENTION_TESTS AND mode STREQUAL smp) OR
+       (RTOS_AMP_CONTENTION_TESTS AND mode STREQUAL amp))
       foreach(shift IN ITEMS 3 4 5)
         set(replay "${name}-icount-${shift}")
-        add_test(NAME ${replay} COMMAND ${qemu} -smp 2 -nic none -display none -monitor none
-          -serial stdio -accel tcg,thread=single -icount shift=${shift},align=off,sleep=off
-          -kernel ${name}.$<IF:$<STREQUAL:${arch},arm>,bin,elf>)
+        add_test(NAME ${replay} COMMAND ${machine} -accel tcg,thread=single
+          -icount shift=${shift},align=off,sleep=off -kernel ${kernel_image})
         set_tests_properties(${replay} PROPERTIES TIMEOUT 10 PASS_REGULAR_EXPRESSION "NexRT PASS"
           FAIL_REGULAR_EXPRESSION "NexRT FAIL")
       endforeach()

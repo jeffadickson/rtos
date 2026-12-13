@@ -1126,3 +1126,78 @@ boots per architecture produced six reports with progress on both
 CPUs. Mutating only the counter storage back to private BSS lost the
 other CPU's progress in all six. No guest line or branch instrumentation
 was used. The two long campaigns preceded the reporting change.
+
+Distinguishing guest deadlines from host timeouts
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The follow-up used 65a53cd, QEMU 8.2.2, CTest 3.28.3 and Clang 19.1.1.
+CTest starts its ten-second timer before the guest initializes the
+kernel clock. Either vCPU can therefore be below tick 7000 when the
+host stops the process. A timeout can also interrupt a UART report.
+Check both the guest transcript and the host status.
+
+To observe this distinction, use a fresh 128 MiB RAM file per protected
+RV32 AMP machine on Linux tmpfs. Use QEMU memory-backend-file with
+share=on as the virt memory backend, debug-threads=on and a separate
+pidfile. Sample the RAM read-only and Linux per-vCPU schedstat about
+every 20 ms. The following offsets are for these two ELFs only, in
+bytes relative to guest RAM at 0x80000000. Recheck symbols and DWARF
+before using another build.
+
+* Primary and peer Scheduler.now are at 0x14b14 and 0x100ad2c. Use
+  registry index 0 and 1 respectively, with field offset 0x54.
+* Relative to the mailbox at 0x2000000, reply head/tail are at 32/64,
+  request head/tail at 288/320, and progress and reporter at 520–540.
+  Sample as little-endian 32-bit values. Counters can change between
+  reads. The two threads' runnable waits can overlap.
+
+In one forced silent timeout, 16 QEMUs shared CPU 4. Both kernels first
+showed positive ticks 3.498 seconds after observer start. The last
+samples showed 6641 and 6763 ticks, 58 requests, 57 consumed replies,
+18 completed remote rounds and no reporter. The primary vCPU accumulated
+292 ms running and 6215 ms runnable but waiting. Consumed replies rose
+from 38 to 57 over the last quarter second. This guest was progressing.
+
+In a separate comparison, launch 16 copies together with CTest -j16
+and taskset each QEMU to CPU 4 or CPUs 0–11. Drain each batch. Alternate
+the order across three pairs, starting with CPU 4. Only affinity changed.
+One CPU gave 44 failures and four timeouts in 48 boots. Two timeouts
+had no reporter and both clocks below 7000. The other two printed
+deadlines before CTest cut them off. All 48 boots on CPUs 0–11 passed.
+These are observations under induced starvation. No equivalent traces
+exist for the original silent timeouts.
+
+The unpinned repeat ran 05:52:17–07:01:19 UTC on 2026-12-13 with the
+original 4140-second window and two -j2 loops. Only protected RV32 AMP
+used the observer. All 10684 boots passed (1428 privileged and 1243
+protected batches of four). All 1243 protected RV32 AMP snapshots
+finished with 160 remote rounds, 598894 replies consumed in total and
+matching queue heads and tails per boot. Maximum final sampled ticks
+were 3335 primary and 3379 peer. All 24 image hashes remained stable.
+The observer adds startup and sampling overhead. No worst-case
+guarantee or historical root cause follows from this clean run.
+
+AMP clock replay
+~~~~~~~~~~~~~~~~
+
+For NXR-SERVICE-010 add ``-DRTOS_AMP_CONTENTION_TESTS=ON`` to the
+dual I/O configuration above with AMP included. The option defaults
+off and is independent of ``RTOS_SMP_CONTENTION_TESTS``. The six
+extra cases use single-thread TCG with instruction-count shifts 3,
+4 and 5, align=off and sleep=off. Both images, the 7000-tick check,
+UART markers and ten-second CTest timeout are unchanged. Keep the
+ordinary elapsed-time results separate.
+
+.. code-block:: bash
+
+   test -d "$build" || exit 1
+   ctest --test-dir "$build" -j2 -R 'amp-icount' --repeat until-fail:5 --output-on-failure
+   ctest --test-dir "$build" -j2 -E icount --output-on-failure
+
+With both options on, the two profiles passed 32/32 cases and 60/60
+additional AMP replays. All 12 binary images matched the earlier
+builds. Removing the RV32 peer loader in an isolated shift-3 test
+produced a timeout. Configuring AMP replay without I/O, with SMP only
+or with an unknown mode was rejected. With AMP replay off the legacy
+test commands matched. These checks exercise CMake registration and
+guest behavior. No firmware line or branch coverage was measured.
