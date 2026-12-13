@@ -115,3 +115,106 @@ unique production mutation site. All 56 host tests then passed. Only
 the four oracle binaries changed. All 24 affected cases and their four
 ELF audits passed again. The final 96 workloads observed 20886 hardware
 decisions and 336 fast trap entries while a result was pending.
+
+Direct kernel-bank return
+-------------------------
+
+NXR-MT3-002 uses the private kernel register bank as temporary storage.
+The MT3 vector reloads the stack pointer from mscratch and tail-calls
+``rtos_mt3_trap(mcause)``. Hardware has already saved the interrupted
+bank and advanced a synchronous ECALL. The dispatcher finishes with
+``mret`` in bank zero. No kernel caller resumes, and the next ordinary
+entry starts with a fresh stack. A nested fast interrupt uses its separate
+bank and returns to the interrupted kernel instruction. This depends on
+the MT3 trap contract. Ordinary RAM frames and MT2 retain their own ABI.
+
+The compiler specializes the common trap body for an explicit yield
+from a ready thread with a published mask. The eligibility restrictions
+above still apply. Both paths validate the returned bank, check outgoing
+and incoming stack guards, account execution time and run the software
+comparison when enabled. The four-bank measured image built with Clang
+19.1.1 has no stack accesses in the specialized yield body. The original
+entry saved nine registers on a 48-byte frame. The slow path and checked
+images can still spill. Text grew from 5356 to 5568 bytes in the two-worker
+image. BSS stayed at 3376 bytes.
+
+Reproducing the comparison
+~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Use the MT3 build instructions above in separate build trees for NexRT
+e5283b3 and this change. Use the same RISCue source and simulator for both
+images. These trials used the local RISCue checkout based on 90a892f,
+including its existing pipeline edits, Verilator 5.048, Clang/LLD 19.1.1,
+RV32IM plus Zicsr, ILP32, C++20, -O3, -fvectorize and -fslp-vectorize.
+There is no vector ISA. To use CTest for a 24-seed replay, configure each
+tree with the following extra argument and restrict the tests as shown.
+
+.. code-block:: bash
+
+   # Set src, rv and out to existing NexRT, RISCue and scratch directories.
+   test -d "$src" && test -d "$rv" && test -d "$out" || exit 1
+   for n in 4 32; do
+     b="$out/replay$n"
+     cmake -S "$src" -B "$b" -G Ninja -DRTOS_TARGET_ID=riscue-mt3 \
+       -DRISCUE_ROOT="$rv" -DBANKS="$n" \
+       '-DMT3_SEEDS=1;2;3;4;5;6;7;8;9;10;11;12;13;14;15;16;17;18;19;20;21;22;23;24' || exit 1
+     test -d "$b" && cmake --build "$b" -j2 || exit 1
+     pattern='^mt3_(fast|normal)_'
+     if test "$n" = 32; then pattern='^full_normal_'; fi
+     ctest --test-dir "$b" -j2 -V -R "$pattern" > "$out/timing$n.log" || exit 1
+   done
+
+For each profile and route divide the sum of ``ecall_sum`` by total
+``returns`` and the sum of ``ack_sum`` by total ``irq``. ECALL includes
+sleep and other synchronous scheduling requests. Each seed drives 24
+level-held IRQs. The next delay starts at acknowledgement, so changing
+the firmware can change interrupt phase even for identical seeds.
+
+Four-bank measurements in simulated cycles
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+==========================  ==========  ==========
+Metric                      Baseline    Direct
+==========================  ==========  ==========
+Fast ECALL to return            720.62      560.64
+Normal ECALL to return          718.95      559.38
+Fast pin to ACK                  33.59       33.43
+Normal pin to ACK               424.98      354.09
+Fast largest ACK                    71          62
+Normal largest ACK                1867        1544
+==========================  ==========  ==========
+
+Each cell covers 3120 returns or 576 requests. Mean total cycles for
+the sleep-paced fast workload changed only from about 423607 to 423371.
+The ECALL reduction is specific to dispatch. Clock rate, worst-case bounds
+and physical device timing remain open.
+
+Full occupancy at 32 banks
+~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+With 31 workers and normal IRQ routing, the initial seeds 27, 414 and
+1057 gave a larger observed ACK maximum after the change (4076 to 4617).
+An independent replay with seeds 1 through 24 gave the opposite ordering
+(4886 at seed 16 to 4700 at seed 14). Keep both observations when
+assessing the sensitivity of interrupt latency to scheduling phase.
+
+Across the latter replay each image completed 9384 synchronous returns
+and 576 IRQ acknowledgements. Mean return cost fell from 1033.09 to
+879.84 cycles and mean pin-to-ACK cost from 776.62 to 678.40 cycles.
+Mean total simulated cycles fell from 1050686.625 to 957659.125.
+These results cover the full profile without the software oracle.
+
+Regression and coverage
+~~~~~~~~~~~~~~~~~~~~~~~
+
+The default 4, 8, 16 and 32 bank suites passed 160/160, including 96
+CPU runs, 52 malformed commands and 600000 randomized selector decisions
+(seeds 1, 42 and 4294967295). The monitor saw 20856 decisions and 286 fast
+entries with a decision pending. Each selector reported 47/47 lines and
+142/144 branch points. Firmware C++ line and branch coverage was unavailable.
+All 16 MT3 images passed static-only audits. Four-bank MT2 passed 15/15
+and the host suite passed 58/58. With four banks, full_checked, fast
+route and seed 27, disabling rotation or reusing eligibility on sleep hit
+the simulation cycle limit. Returning before selection tripped the CPU
+fatal check. These mutations were separate builds. No standalone byte
+fuzzing or new formal proof was performed.

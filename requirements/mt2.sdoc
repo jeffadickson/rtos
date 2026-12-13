@@ -31,3 +31,20 @@ Implementation in src/kernel.cpp and ports/riscue/mt3.hpp. Verification
 in examples/mt2.cpp and RISCue experiments/mt3 under MT3-001. Evidence
 in docs/mt2.rst.
 <<<
+
+[REQUIREMENT]
+UID: NXR-MT3-002
+STATUS: Draft
+TITLE: Direct return from the resident kernel bank
+STATEMENT: >>>
+Inferred from NXR-MT3-001. The MT3 vector shall enter on the private
+kernel stack with no application RAM frame and commit the selected bank
+by ordinary mret without returning to a C++ caller. Only an explicit
+ready yield with a valid cached set in the fixed synchronization-free,
+non-tickless profile without execution budgets may take the specialized
+path. Keep guard checks, accounting and the checked scheduler comparison
+on that path. Nested fast interrupts shall preserve the pending choice.
+Implementation in ports/riscue/context_mt2.S, ports/riscue/mt3.hpp and
+src/kernel.cpp. Verification in examples/mt2.cpp and the RISCue MT3-001
+monitor, paired measurements and mutation results in docs/mt2.rst.
+<<<

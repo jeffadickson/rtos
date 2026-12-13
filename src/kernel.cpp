@@ -1002,7 +1002,15 @@ bool user_call(rtos::Thread& t, uint32_t* frame) {
 }
 #endif
 
+#if RTOS_MT3
+// The vector enters on bank zero with a fresh private stack. The hardware
+// saved the interrupted bank and owns ECALL advancement. No RAM frame exists.
+template<bool CachedYield>
+[[noreturn]] static inline void mt3_trap_body(uint32_t cause) {
+    uint32_t* frame = nullptr;
+#else
 extern "C" uint32_t* rtos_trap(uint32_t* frame, uint32_t cause) {
+#endif
 #if RTOS_CLIC_BASE
     cause = rtos::detail::clic_cause(cause);
     if (cause == 0x7fffffffu) stop();
@@ -1224,8 +1232,10 @@ extern "C" uint32_t* rtos_trap(uint32_t* frame, uint32_t cause) {
         if (next->state != rtos::State::ready) stop();
     }
 #elif RTOS_MT3
-    next = rtos::port::mt3_dispatch(registry(),local().current,rotate,
-                                    explicit_yield && !interrupt);
+    if constexpr (CachedYield)
+        next = rtos::port::mt3_select(registry(),rtos::port::mt3_ready,true);
+    else
+        next = rtos::port::mt3_dispatch(registry(),local().current,rotate);
 #if RTOS_MT3_CHECK
     // Simulation oracle only. It never selects or rewrites the hardware bank.
     rtos::Thread* reference = nullptr;
@@ -1285,6 +1295,12 @@ extern "C" uint32_t* rtos_trap(uint32_t* frame, uint32_t cause) {
     // switches to this thread. ECALL advancement belongs to the hardware.
     rtos::port::select_bank(local().current->resident_bank);
 #endif
+#if RTOS_MT3
+    // Commit the frozen hardware decision directly. The next ordinary trap
+    // reloads sp from mscratch, so no C++ caller or stack frame survives.
+    asm volatile("mret" ::: "memory");
+    __builtin_unreachable();
+#else
     auto* resume = local().current->context;
 #if RTOS_SMP
     // Only release after publishing the incoming reservation. A blocked caller
@@ -1311,7 +1327,22 @@ extern "C" uint32_t* rtos_trap(uint32_t* frame, uint32_t cause) {
     release();
 #endif
     return resume;
+#endif
 }
+
+#if RTOS_MT3
+extern "C" [[noreturn]] void rtos_mt3_trap(uint32_t cause) {
+#if !RTOS_SYNC && !RTOS_TICKLESS && !RTOS_BUDGET_WATCHDOG
+    // Only an explicit yield preserves the fixed profile's published set.
+    // Specialize the same trap body so guards, accounting and the simulation
+    // oracle still execute, without carrying the slow path's register pressure.
+    if (cause==11 && local().yield_requested && local().current &&
+        local().current->state==rtos::State::ready && rtos::port::mt3_ready)
+        mt3_trap_body<true>(11);
+#endif
+    mt3_trap_body<false>(cause);
+}
+#endif
 
 namespace rtos::detail {
 uintptr_t critical_enter() {
