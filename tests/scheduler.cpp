@@ -1,5 +1,6 @@
 #include "scheduler.hpp"
 #include <cassert>
+#include <random>
 #if RTOS_SYNC
 #include "sync_model.hpp"
 #endif
@@ -10,7 +11,42 @@ static void priority(Thread& t,uint8_t value){
     t.effective_priority=value;
 #endif
 }
+// NXR-004/005: every ready peer at the maximum priority must run once
+// per rotation, regardless of registration order or sleeping competitors.
+// Derive membership from the generated inputs without using the ready queue.
+static void rotation_property() {
+    std::mt19937 random(0x51cedu);
+    constexpr unsigned capacity=detail::Scheduler::capacity;
+    for (unsigned trial=0;trial<4096;++trial) {
+        Thread tasks[capacity]{};
+        detail::Scheduler scheduler{};
+        const unsigned n=1+random()%capacity;
+        unsigned top=0, peers=0;
+        for (unsigned i=0;i<n;++i) {
+            const bool ready=i==0 || random()%3!=0;
+            const auto rank=static_cast<uint8_t>(random()%4);
+            tasks[i].state=ready ? State::ready : State::sleeping;
+            priority(tasks[i],rank);
+            assert(scheduler.add(tasks[i]));
+            if (ready && rank>top) { top=rank; peers=0; }
+            if (ready && rank==top) ++peers;
+        }
+        Thread* current=nullptr;
+        for (unsigned cycle=0;cycle<3;++cycle) {
+            bool seen[capacity]{};
+            for (unsigned i=0;i<peers;++i) {
+                current=scheduler.pick(current,true);
+                assert(current && current->state==State::ready && current->priority==top);
+                const auto index=current-tasks;
+                assert(!seen[index]);
+                seen[index]=true;
+                assert(scheduler.pick(current,false)==current);
+            }
+        }
+    }
+}
 int main() {
+    rotation_property();
     detail::Scheduler s;
     assert(s.pick()==nullptr);
     Thread a{}, b{}, c{};

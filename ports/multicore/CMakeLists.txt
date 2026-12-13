@@ -9,6 +9,8 @@ if(NOT RTOS_MULTIPROCESSING MATCHES "^(amp|smp|both)$")
   message(FATAL_ERROR "Choose amp, smp or both")
 endif()
 option(RTOS_USER_MODE "Enable per-CPU user mappings and protected trap entry" OFF)
+# This standalone target returns before cmake/configuration.cmake is loaded.
+option(RTOS_ROUND_ROBIN "Time-slice equal priorities on ticks" ON)
 if(RTOS_HW_PROTECT AND NOT RTOS_USER_MODE)
   message(FATAL_ERROR "The dual protection profile requires RTOS_USER_MODE")
 endif()
@@ -126,6 +128,7 @@ foreach(arch IN ITEMS arm rv)
         -DSECONDARY=$<STREQUAL:${image},secondary> -DRTOS_AMP_WARM_BOOT=${warm_boot}
         -DRTOS_SMP=$<STREQUAL:${mode},smp> -DRTOS_AMP=$<STREQUAL:${mode},amp>
         -DRTOS_SMP_PARK=$<AND:$<BOOL:${park_mode}>,$<STREQUAL:${mode},smp>>
+        -DRTOS_ROUND_ROBIN=$<BOOL:${RTOS_ROUND_ROBIN}>
         -I. -I${root}/include -I${root}/src ${sources}
         -Wl,--defsym=image_base=${origin},--defsym=peer_base=${peer},--defsym=mail_base=${mail},-T,link.ld -o ${CMAKE_CURRENT_BINARY_DIR}/${name}.elf
       COMMAND ${OBJCOPY} -O binary ${CMAKE_CURRENT_BINARY_DIR}/${name}.elf ${CMAKE_CURRENT_BINARY_DIR}/${name}.bin

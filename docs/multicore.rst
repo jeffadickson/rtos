@@ -77,6 +77,71 @@ configured time slices. Re-read cpu_id after preemption. Snapshots mark
 both running tasks and include local idle. Peer runtime may lag until
 its next accounting event. Remote live stack scans are refused.
 
+Priority starvation and time slicing
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+On one CPU, a continuously ready task at priority 4 can starve a
+ready task at priority 3. Yielding reconsiders the highest ready
+priority. It does not grant the lower priority a turn. Block on an
+event or sleep between work periods when lower priorities need time.
+Equal-priority tasks rotate on ticks by default. Setting
+``RTOS_ROUND_ROBIN=OFF`` leaves explicit yield available.
+
+Run the following from the source root with a writable ``out`` directory.
+The dual target previously ignored this CMake option. Reconfigure both
+trees after updating, particularly if an old cache specified OFF.
+
+.. code-block:: bash
+
+   test -d "$out" && test -d examples || exit 1
+   for rr in ON OFF; do
+     b="$out/priority-$rr"
+     cmake -S . -B "$b" -G Ninja -DRTOS_TARGET_ID=qemu-virt-dual \
+       -DRTOS_CPU_COUNT=2 -Dapp="$PWD/examples/priority_stress.cpp" \
+       -DRTOS_ROUND_ROBIN="$rr" || exit 1
+     test -d "$b" || exit 1
+     cmake --build "$b" -j4 || exit 1
+     ctest --test-dir "$b" -j1 -V || exit 1
+     ctest --test-dir "$b" -j1 -V --repeat until-fail:10 || exit 1
+   done
+
+For NXR-SIM-PRIO-001, a priority-5 observer on each CPU sleeps for
+100 logical ticks per phase. The two workers are pinned in SMP and
+local to their own image in AMP. Each increments a separate counter.
+The UART mask uses bit 0 for A and bit 1 for B. Each bit indicates
+actual progress since the initial snapshot. Dispatch totals include
+reselection of the same task. A delayed observer can sample after the
+requested wake time.
+
+On 2026-12-13 UTC the two configurations passed 88/88 boots on QEMU
+8.2.2 with Clang 19.1.1 (ARM and RV32, AMP and SMP). Each column
+below covers 88 CPU observations per phase. Entries count windows
+where both workers made progress.
+
+===========================================  ========  ========
+Workload                                     ON        OFF
+===========================================  ========  ========
+A and B busy at priority 4                   88/88     0/88
+A busy at 4, B ready at 3                    0/88      0/88
+A yields at 4, B ready at 3                  0/88      0/88
+A and B yield at priority 4                  88/88     88/88
+A sleeps five ticks at 4, B ready at 3       88/88     88/88
+===========================================  ========  ========
+
+In both unequal-priority phases with A continuously ready, B had
+zero dispatches in every observation. Both SMP targets rejected
+separate mutations suppressing timer rotation with slicing on and
+explicit yield rotation with slicing off. The host scheduler test
+checked three rotations for 4096 seeded populations (MT19937 seed
+0x51ced), including sleeping competitors and priority zero. Its
+Clang profile covered 90/109 lines and 83/90 branches in scheduler.hpp.
+Guest counters measure progress only. Guest line and branch coverage
+and physical timing were not measured. These finite windows provide
+no worst-case latency bound.
+
+Simulation limits
+~~~~~~~~~~~~~~~~~
+
 Simulation excludes flight, hardware scheduling and tickless idle.
 The optional protected configuration is documented in :doc:`portable`. General peripheral routing on virt, noncoherent caches, CPU hotplug,
 heterogeneous cores, board qualification and worst-case latency remain open

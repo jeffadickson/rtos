@@ -139,3 +139,19 @@ See include/rtos_amp_link.hpp, examples/multicore.cpp, ports/multicore/
 (arm.S, rv.S, link.ld and CMakeLists.txt), tests/amp_restart.cpp and
 docs/multicore.rst for verification evidence and assumptions.
 <<<
+
+[REQUIREMENT]
+UID: NXR-SIM-PRIO-001
+STATUS: Draft
+TITLE: Demonstrate priority starvation and peer rotation on both CPUs
+STATEMENT: >>>
+Inferred from NXR-004, NXR-005 and NXR-006. The dual QEMU build shall
+apply RTOS_ROUND_ROBIN to both images in AMP and to SMP. On each CPU
+the test shall distinguish a continuously ready higher priority from
+equal-priority competition, explicit yield and a blocking sleep.
+The test shall verify lower-priority exclusion while higher-priority
+work remains ready and lower-priority progress when that work sleeps.
+Implementation in ports/multicore/CMakeLists.txt, src/kernel.cpp and
+src/scheduler.hpp. Verification in examples/priority_stress.cpp,
+tests/scheduler.cpp and docs/multicore.rst.
+<<<
