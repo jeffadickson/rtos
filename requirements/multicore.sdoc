@@ -171,3 +171,32 @@ for a pinned waiter. This measurement imposes no migration policy.
 Implementation in src/kernel.cpp and src/scheduler.hpp. Verification
 in examples/smp_idle.cpp and docs/multicore.rst.
 <<<
+
+[REQUIREMENT]
+UID: NXR-SIM-IDLE-002
+STATUS: Draft
+TITLE: Fill an idle peer when a local waiter is pinned
+STATEMENT: >>>
+In dual software SMP, when the peer is idle and the highest priority
+local choice is the only ready undispatched task eligible there, the
+scheduler shall leave that choice for the peer and run the highest
+effective priority local alternative, if one exists. Respect affinity,
+dispatch reservations and preemption locks in both directions.
+See src/kernel.cpp, src/scheduler.hpp, tests/idle_balance.cpp,
+examples/smp_idle.cpp and docs/multicore.rst.
+<<<
+
+[REQUIREMENT]
+UID: NXR-SIM-IDLE-003
+STATUS: Draft
+TITLE: Optional ready wait watchdog
+STATEMENT: >>>
+When enabled, a thread observed ready and undispatched for the configured
+logical tick threshold shall generate one starvation trace event with
+its registry slot per continuous wait. Selection or withdrawal shall
+rearm monitoring. The watchdog shall preserve priority and task state.
+Zero shall disable monitoring and remove the per-thread tracking fields.
+See include/rtos.hpp, include/rtos_trace.hpp, src/kernel.cpp,
+src/scheduler.hpp, tests/idle_balance.cpp, examples/smp_idle.cpp
+and docs/multicore.rst.
+<<<

@@ -11,6 +11,9 @@ endif()
 option(RTOS_USER_MODE "Enable per-CPU user mappings and protected trap entry" OFF)
 # This standalone target returns before cmake/configuration.cmake is loaded.
 option(RTOS_ROUND_ROBIN "Time-slice equal priorities on ticks" ON)
+if(NOT DEFINED RTOS_STARVATION_TICKS)
+  set(RTOS_STARVATION_TICKS 0)
+endif()
 if(RTOS_HW_PROTECT AND NOT RTOS_USER_MODE)
   message(FATAL_ERROR "The dual protection profile requires RTOS_USER_MODE")
 endif()
@@ -129,6 +132,7 @@ foreach(arch IN ITEMS arm rv)
         -DRTOS_SMP=$<STREQUAL:${mode},smp> -DRTOS_AMP=$<STREQUAL:${mode},amp>
         -DRTOS_SMP_PARK=$<AND:$<BOOL:${park_mode}>,$<STREQUAL:${mode},smp>>
         -DRTOS_ROUND_ROBIN=$<BOOL:${RTOS_ROUND_ROBIN}>
+        -DRTOS_STARVATION_TICKS=${RTOS_STARVATION_TICKS}
         -I. -I${root}/include -I${root}/src ${sources}
         -Wl,--defsym=image_base=${origin},--defsym=peer_base=${peer},--defsym=mail_base=${mail},-T,link.ld -o ${CMAKE_CURRENT_BINARY_DIR}/${name}.elf
       COMMAND ${OBJCOPY} -O binary ${CMAKE_CURRENT_BINARY_DIR}/${name}.elf ${CMAKE_CURRENT_BINARY_DIR}/${name}.bin

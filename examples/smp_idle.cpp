@@ -15,12 +15,13 @@ constexpr Tick window=100;
 constinit Thread leader[2], pinned[2], mobile;
 constinit Stack<8192> stacks[5];
 unsigned idle[2], wakes[2], ran[2], alarms, reporter;
-unsigned pinnedWaits, spareEntries, pinnedDispatches, endCpu;
+unsigned pinnedWaits, migrations, entered, alerts[5], observedAlerts;
 unsigned load(const unsigned& n) { return __atomic_load_n(&n,__ATOMIC_ACQUIRE); }
 void increment(unsigned& n) { __atomic_add_fetch(&n,1u,__ATOMIC_RELEASE); }
 
 // Called under the scheduler gate. No printing or scheduler calls here.
-void event(uint64_t, uint16_t kind, unsigned cpu, uint32_t) {
+void event(uint64_t, uint16_t kind, unsigned cpu, uint32_t slot) {
+    if (kind==trace::ev_starvation && slot<5) increment(alerts[slot]);
     if (kind==trace::ev_idle) increment(idle[cpu]);
     if (kind==trace::ev_deadline_miss || kind==trace::ev_watchdog_fault) increment(alarms);
 }
@@ -46,11 +47,10 @@ void field(const char* label,unsigned n) {
     field(" pinned0=",load(ran[0])); field(" pinned1=",load(ran[1]));
     if (!line) {
         field(" observedWaits=",load(pinnedWaits));
-        field(" spareIdle=",spareEntries);
-        field(" pinnedDuring=",pinnedDispatches);
-        field(" mobileEndedOn=",endCpu);
     }
-    field(" kernelAlerts=",load(alarms));
+    field(" migrations=",load(migrations));
+    field(" waitAlerts=",load(observedAlerts));
+    field(" deadlineOrBudget=",load(alarms));
     print(line ? "\nNexRT FAIL\n" : "\nNexRT PASS\n");
 #if defined(__riscv)
     *reinterpret_cast<volatile uint32_t*>(0x100000)=line ? 0x13333 : 0x5555;
@@ -82,9 +82,11 @@ void pinned_task(void*) {
     for (;;) {
         const unsigned value=receive();
         if (value==3) {
-            CHECK(cpu_id()==1);
-            increment(ran[1]);
-            return;
+            // Stay runnable until the mobile thread confirms overlap.
+            const auto start=ticks();
+            increment(entered);
+            while (load(migrations)!=load(entered)) CHECK(ticks()-start<1000);
+            continue;
         }
         const unsigned target=value-1;
         CHECK(cpu_id()==target);
@@ -98,6 +100,9 @@ void pinned_task(void*) {
 void exclusion(unsigned cpu) {
     const auto before=inspect(pinned[cpu]);
     CHECK(before.state==State::blocked);
+    // Count only this interval. A slow secondary can cause an independent
+    // ready wait between boot registration and the initial blocking call.
+    const auto prior=load(alerts[2*cpu+1]);
     send(pinned[cpu],cpu+1);
     const auto start=ticks();
     const auto remote=load(idle[cpu^1]);
@@ -106,27 +111,30 @@ void exclusion(unsigned cpu) {
     const auto after=inspect(pinned[cpu]);
     CHECK(after.state==State::ready && !after.current);
     CHECK(after.dispatches==before.dispatches);
+    // The two pinned tasks occupy registration slots 1 and 3.
+    const auto delta=load(alerts[2*cpu+1])-prior;
+    CHECK(delta<=1);
+    if constexpr (RTOS_STARVATION_TICKS < window)
+        CHECK(delta==(RTOS_STARVATION_TICKS ? 1u : 0u));
+    if (delta) increment(observedAlerts);
     increment(pinnedWaits);
 }
 
-// Observe rather than require a particular load-balancing policy. A task
-// already running on CPU 1 can use CPU 0, but the new waiter cannot.
+// Alternate directions. Neither task may block to help the scheduler
+// until both are simultaneously dispatched on their respective CPUs.
 void placement() {
-    CHECK(cpu_id()==1);
-    const auto first=load(idle[0]);
-    const auto limit=ticks();
-    while (load(idle[0])==first) CHECK(ticks()-limit<1000);
-    const auto before=inspect(pinned[1]);
-    CHECK(before.state==State::blocked);
-    send(pinned[1],3);
-    const auto old=load(idle[0]);
-    const auto start=ticks();
-    while (ticks()-start<window) {}
-    const auto after=inspect(pinned[1]);
-    spareEntries=load(idle[0])-old;
-    pinnedDispatches=static_cast<unsigned>(after.dispatches-before.dispatches);
-    endCpu=cpu_id();
-    if (!pinnedDispatches) CHECK(after.state==State::ready && !after.current);
+    for (unsigned n=1;n<=2*rounds;++n) {
+        const unsigned cpu=n&1u, peer=cpu^1u;
+        CHECK(cpu_id()==cpu);
+        const auto first=load(idle[peer]);
+        const auto limit=ticks();
+        while (load(idle[peer])==first) CHECK(ticks()-limit<1000);
+        CHECK(inspect(pinned[cpu]).state==State::blocked);
+        send(pinned[cpu],3);
+        while (load(entered)!=n) CHECK(ticks()-limit<1000);
+        CHECK(cpu_id()==peer && inspect(pinned[cpu]).current);
+        increment(migrations);
+    }
     send(leader[0],3);
 }
 
@@ -191,7 +199,7 @@ void coordinate(void*) {
     // Stay ready until the mobile thread has actually started on CPU 1.
     while (!inspect(mobile).current) CHECK(ticks()-limit<1000);
     CHECK(receive()==3);
-    while (load(ran[1])!=2) CHECK(ticks()-limit<2000);
+    CHECK(load(migrations)==2*rounds);
     finish();
 }
 }

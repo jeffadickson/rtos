@@ -124,6 +124,12 @@ static_assert(!RTOS_LOGGING || RTOS_SYNC);
 #ifndef RTOS_TRACE
 #define RTOS_TRACE 0
 #endif
+// Zero compiles out ready-wait monitoring, including the TCB fields.
+#ifndef RTOS_STARVATION_TICKS
+#define RTOS_STARVATION_TICKS 0
+#endif
+static_assert(RTOS_STARVATION_TICKS >= 0 && RTOS_STARVATION_TICKS <= 0x7fffffff);
+static_assert(!RTOS_STARVATION_TICKS || RTOS_TRACE, "Ready wait alerts require RTOS_TRACE");
 #ifndef RTOS_MONITOR
 #define RTOS_MONITOR 0
 #endif

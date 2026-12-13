@@ -27,6 +27,7 @@ enum EventId : uint16_t {
     ev_script_run       = 0x000Au,
     ev_elf_load         = 0x000Bu,
     ev_idle             = 0x000Cu,
+    ev_starvation       = 0x000Du, ///< Ready wait reached threshold. Argument is registry slot.
     ev_user_base        = 0x0100u,
 };
 

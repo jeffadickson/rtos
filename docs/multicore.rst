@@ -144,7 +144,8 @@ Idle CPUs and pinned waiters
 
 For NXR-SIM-IDLE-001 repeat the priority test commands above with
 ``b="$out/idle-$rr"``, ``-Dapp="$PWD/examples/smp_idle.cpp"`` and
-``-DRTOS_MULTIPROCESSING=smp``. Run one guest at a time.
+``-DRTOS_MULTIPROCESSING=smp``. Add ``-DRTOS_STARVATION_TICKS=32`` to
+exercise the optional watchdog. Run one guest at a time.
 
 After a notification from CPU 1, all five application threads wait.
 Both CPUs must record fresh idle entries during a 50-tick sleep.
@@ -156,14 +157,66 @@ a fresh peer idle event and must produce work on the peer. Blocking
 the sender must allow the pinned waiter to acknowledge. The probe
 counts these waits independently of deadline and watchdog events.
 
-The final phase measures a separate policy decision. The worker starts
-on CPU 1, waits for CPU 0 to idle, then wakes the CPU-1-only waiter.
-Over 100 ticks, ``spareIdle`` counts CPU 0 idle entries and
-``pinnedDuring`` counts waiter dispatches. A positive first count and
-zero second count show spare capacity while the waiter was ready.
-The probe requires eventual progress after the worker exits. A PASS
-leaves the placement decision visible for comparison across policies.
-Idle entries measure visits to the idle path, not elapsed sleep time.
+For NXR-SIM-IDLE-002 the worker starts on CPU 1, waits for CPU 0 to
+idle, then wakes the CPU-1-only waiter. Both threads must be dispatched
+concurrently before either may block. The worker repeats this 64 times,
+alternating directions. Idle entries count visits to the idle path.
+
+The software SMP scheduler considers this handoff after saving the
+local context under the scheduler gate. If the winner is the only
+undispatched choice for an idle peer and a local alternative exists,
+the local CPU reserves the best pinned alternative by effective priority.
+The normal IPI path wakes the peer to pick the worker. A preemption lock
+defers the handoff. A peer already running application work keeps the
+normal priority policy. No CPU takes an unsaved frame from another CPU.
+The extra scan is bounded by the registered thread count. Peer interrupt
+latency and competing wakes can delay a handoff. This policy does not
+guarantee global optimal placement or a maximum ready wait.
+
+Ready wait watchdog
+^^^^^^^^^^^^^^^^^^^
+
+For NXR-SIM-IDLE-003, set ``RTOS_STARVATION_TICKS`` to a decimal value
+from 1 to 2147483647. Zero (default) removes the scan and tracking fields.
+Use ``RTOS_TRACE=ON`` (automatic on dual virt) and install an event hook
+on each CPU. The first scheduling observation of a ready, unselected
+thread starts the timer. The first observation still waiting at or past
+the threshold emits ``trace::ev_starvation`` (0x000D) once. The argument
+is the registry slot and the source is the observing CPU. Use the same
+configuration for every translation unit that shares thread storage.
+
+The watchdog uses unsigned logical tick differences and ignores running
+threads on both CPUs. Dispatch or withdrawal resets the interval.
+Each dispatch decision adds one bounded registry scan. The event hook
+runs inside the scheduler critical section and must be short, nonblocking
+and free of scheduler calls. Alerts are diagnostic only. A long legitimate
+priority exclusion can trigger one. A stopped scheduler cannot report.
+The probe checks alert deltas after each pinned task has blocked so
+earlier startup waits are independent.
+
+Verification of the handoff and watchdog
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+On base 416a2ec with these changes, Clang 19.1.1 and QEMU 8.2.2 in WSL,
+run the repeat command above with 25 repetitions per architecture and
+round-robin setting at threshold 32. All 100 boots reported 64 migrations,
+64 direct peer wakes and two alerts for the two measured waits. With
+threshold zero and round-robin enabled, five repeats per architecture
+passed with identical work counts and zero alerts. Early runs on both
+targets counted earlier startup alerts against the first wait. The final
+probe takes a separate baseline for each interval. No hardware timing
+or guest line and branch coverage was measured.
+
+Host CTest case ``idle_balance`` enumerates 16384 randomized placements
+(MT19937 seed 0xa11d1e) and checks rollover, duplicate observations,
+withdrawal and rearming. LLVM coverage for this test alone reached
+15/15 lines and 20/20 branches in ``balance_idle``, 18/18 lines and
+14/14 branches in ``observe_waits``. Four separate mutations were caught
+(disable handoff, ignore preemption lock, late threshold, repeat alert).
+Dual CMake rejected -1, 010, 2147483648 and abc. No byte fuzzing ran.
+
+Historical baseline
+^^^^^^^^^^^^^^^^^^^
 
 On base c811b8a with this probe, Clang 19.1.1 and QEMU 8.2.2 in WSL,
 the repeat command passed 40/40 boots (10 per architecture and setting).

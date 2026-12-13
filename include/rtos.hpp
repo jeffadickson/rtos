@@ -62,6 +62,10 @@ struct Thread {
     Entry entry{};
     void* argument{};
     Tick wake{};
+#if RTOS_STARVATION_TICKS
+    Tick ready_since{}; // First scheduling observation of this undispatched wait.
+    bool tracking_wait{}, wait_reported{};
+#endif
     /// Base priority: larger numbers win. Effective priority includes donations.
     uint8_t priority{};
 #if RTOS_SYNC && !RTOS_HW_SCHED

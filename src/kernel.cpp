@@ -1246,9 +1246,21 @@ extern "C" uint32_t* rtos_trap(uint32_t* frame, uint32_t cause) {
     else
 #endif
         next = registry().pick(local().current, rotate, rtos::cpu_id());
+#if RTOS_SMP
+    // Only the owner may relinquish its saved frame. The ordinary peer
+    // wake below publishes the mobile winner after reserving its substitute.
+    const auto& other = cpus[rtos::cpu_id() ^ 1u];
+    if (other.current == &other.idle_thread)
+        next = registry().balance_idle(next,rtos::cpu_id());
+#endif
 #endif
     if (!next) next = &local().idle_thread;
     if (!guard_ok(*next)) stop();
+#if RTOS_STARVATION_TICKS
+    registry().observe_waits(next, [](unsigned slot) {
+        emit(rtos::trace::ev_starvation,slot);
+    });
+#endif
 #if RTOS_BUDGET_WATCHDOG
     if (next != local().current && local().current) local().current->slice_cycles = 0;
 #endif

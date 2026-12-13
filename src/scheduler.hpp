@@ -112,6 +112,49 @@ struct Scheduler {
 #endif
         return t.state == State::ready;
     }
+#if RTOS_SMP
+    // Called under the gate after saving the local frame. Leave the winner
+    // available for the idle peer only when it is the peer's sole choice.
+    // Preserve the existing tie order and never move a reserved context.
+    Thread* balance_idle(Thread* winner, unsigned cpu) const {
+        if (!winner || !available(*winner,cpu ^ 1u)) return winner;
+#if RTOS_SYNC
+        if (winner->preempt_depth) return winner;
+#endif
+        Thread* replacement = nullptr;
+        for (unsigned i=0; i<count; ++i) {
+            auto* t = threads[order[i]];
+            if (t == winner) continue;
+            if (available(*t,cpu ^ 1u)) return winner;
+            if (available(*t,cpu) && (!replacement || priority(*t)>priority(*replacement)))
+                replacement = t;
+        }
+        return replacement ? replacement : winner;
+    }
+#endif
+#if RTOS_STARVATION_TICKS
+    // One alert per continuous ready interval. Both CPUs use the same
+    // logical clock, so duplicate traps cannot double-charge a waiter.
+    template<class Report>
+    void observe_waits(const Thread* selected, Report report) {
+        for (unsigned i=0; i<count; ++i) {
+            auto& t = *threads[i];
+            if (&t == selected || t.state != State::ready
+#if RTOS_SMP
+                || t.dispatched
+#endif
+            ) {
+                t.tracking_wait = t.wait_reported = false;
+            } else if (!t.tracking_wait) {
+                t.tracking_wait = true;
+                t.ready_since = now;
+            } else if (!t.wait_reported && Tick(now-t.ready_since) >= RTOS_STARVATION_TICKS) {
+                t.wait_reported = true;
+                report(i);
+            }
+        }
+    }
+#endif
     Thread* pick(Thread* previous = nullptr, bool rotate = true, unsigned cpu = 0) {
         if (!rotate && previous && available(*previous, cpu) && contains(*previous)) {
             bool higher = false;
