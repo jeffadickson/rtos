@@ -139,6 +139,49 @@ Guest counters measure progress only. Guest line and branch coverage
 and physical timing were not measured. These finite windows provide
 no worst-case latency bound.
 
+Idle CPUs and pinned waiters
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+For NXR-SIM-IDLE-001 repeat the priority test commands above with
+``b="$out/idle-$rr"``, ``-Dapp="$PWD/examples/smp_idle.cpp"`` and
+``-DRTOS_MULTIPROCESSING=smp``. Run one guest at a time.
+
+After a notification from CPU 1, all five application threads wait.
+Both CPUs must record fresh idle entries during a 50-tick sleep.
+In each direction a busy priority-6 sender wakes a priority-1 waiter
+pinned to the same CPU. After at least 100 ticks the waiter must still
+be ready with unchanged dispatch count. The sender then wakes a
+priority-3 worker eligible on either CPU 32 times. Each wake follows
+a fresh peer idle event and must produce work on the peer. Blocking
+the sender must allow the pinned waiter to acknowledge. The probe
+counts these waits independently of deadline and watchdog events.
+
+The final phase measures a separate policy decision. The worker starts
+on CPU 1, waits for CPU 0 to idle, then wakes the CPU-1-only waiter.
+Over 100 ticks, ``spareIdle`` counts CPU 0 idle entries and
+``pinnedDuring`` counts waiter dispatches. A positive first count and
+zero second count show spare capacity while the waiter was ready.
+The probe requires eventual progress after the worker exits. A PASS
+leaves the placement decision visible for comparison across policies.
+Idle entries measure visits to the idle path, not elapsed sleep time.
+
+On base c811b8a with this probe, Clang 19.1.1 and QEMU 8.2.2 in WSL,
+the repeat command passed 40/40 boots (10 per architecture and setting).
+All 2560 direct wakes ran on the intended peer. In all 40 final phases
+CPU 0 entered idle, the worker ended on CPU 1 and the pinned waiter saw
+zero dispatches during the window. Neither deadline nor watchdog events
+were recorded. Local selection skips running threads. Moving the worker
+to make room would require a separate migration decision.
+
+Before the startup handshake one ARM OFF boot exceeded the 1000-tick
+setup limit with zero secondary idle entries. Its cause remains open.
+In separate pre-handshake ON builds both guests rejected each injected
+fault (suppress idle events, exclude the mobile task from CPU 1, raise
+the pinned priority to 7). Host scheduler_test exercised 4096 randomized
+cases (MT19937 seed 0x51ced). LLVM coverage of src/scheduler.hpp in
+that test reached 90/109 lines and 83/90 branches. Guest coverage was
+unmeasured. The probe takes no external input and had no byte fuzzing.
+
 Simulation limits
 ~~~~~~~~~~~~~~~~~
 

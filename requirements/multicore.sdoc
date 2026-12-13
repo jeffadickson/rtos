@@ -155,3 +155,19 @@ Implementation in ports/multicore/CMakeLists.txt, src/kernel.cpp and
 src/scheduler.hpp. Verification in examples/priority_stress.cpp,
 tests/scheduler.cpp and docs/multicore.rst.
 <<<
+
+[REQUIREMENT]
+UID: NXR-SIM-IDLE-001
+STATUS: Draft
+TITLE: Distinguish SMP idle capacity from affinity constraints
+STATEMENT: >>>
+Inferred from NXR-004 and NXR-SIM-PRIO-001. On both dual QEMU SMP
+targets each CPU shall enter idle while all application tasks wait.
+A newly ready worker eligible on either CPU shall execute on the idle
+peer while the sender stays ready at higher priority. A lower priority
+task pinned to the sender shall wait and then run when the sender blocks.
+Separately measure whether an already running worker moves to make room
+for a pinned waiter. This measurement imposes no migration policy.
+Implementation in src/kernel.cpp and src/scheduler.hpp. Verification
+in examples/smp_idle.cpp and docs/multicore.rst.
+<<<
