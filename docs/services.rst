@@ -1201,3 +1201,87 @@ produced a timeout. Configuring AMP replay without I/O, with SMP only
 or with an unknown mode was rejected. With AMP replay off the legacy
 test commands matched. These checks exercise CMake registration and
 guest behavior. No firmware line or branch coverage was measured.
+
+Dual-profile IO soak
+~~~~~~~~~~~~~~~~~~~~
+
+For issue 5, run one ``Rtos.Tools io-soak`` process for the two build
+trees. It shares one budget across CTest invocations. A queued case
+waits outside its own ten-second CTest timeout. No guest clocks, 7000-tick
+checks or retries change. Independent CTest commands remain available
+for deliberately oversubscribed controls.
+
+Use the dual I/O build commands above with both architectures, both AMP
+and SMP, ``RTOS_USER_MODE=OFF`` in one tree and ``ON`` in the other.
+The runner reads the CMake caches. Use ON/OFF spellings and an existing
+output directory outside both builds. The following assumes a managed
+host build from :doc:`multicore` and CTest 3.22 or later.
+
+.. code-block:: bash
+
+   for dir in "$host" "$off" "$on" "$results"; do test -d "$dir" || exit 1; done
+   cmake --build "$host" --target rtos_tools -j2 || exit 1
+   tool="$host/managed-tools/Rtos.Tools/Rtos.Tools.dll"
+   test -f "$tool" || exit 1
+   dotnet "$tool" io-soak --privileged "$off" --protected "$on" \
+     --output "$results" --seconds 4140
+
+Alternatively pass ``--batches N`` for N batches per profile. Both bounds
+must be positive and only one can be specified. The time window covers
+admission. A final batch can finish later. The runner budgets one guest
+per two processors reported by .NET at startup, rounded down and
+clamped to 1–4. At one guest the profiles alternate. At two each gets
+one slot. At three the protected profile gets two. At four both get two,
+preserving the original concurrency. A short run missing either profile
+fails. Use ``--max-guests 1`` through ``4`` to lower the limit on a busy
+host. Do not override DOTNET_PROCESSOR_COUNT. The budget does not reserve
+CPUs, detect unrelated load or coordinate independent runner processes.
+
+Each new output directory contains run.txt, the initial SHA-256 list,
+and CTest logs and JUnit reports by profile and sequence. Each batch must
+report exactly four executed cases, each with a single NexRT PASS marker.
+Failures remain failures even if later batches pass. The outer 60-second
+guard bounds a stuck CTest process and its pipes. A runner error can
+leave partial evidence. Check the command exit status and final summary.
+The image check compares endpoints only. Avoid rebuilding while testing.
+
+Admission verification, 2026-12-13 UTC
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Tested on base 799ebb3 with the runner added. The Linux x64 Native AOT
+build used .NET SDK 10.0.402, CTest 3.28.3 and QEMU 8.2.2. With the
+original protected RV32 AMP command repeated under sixteen distinct
+CTest names on host CPU 4, three alternating paired rounds passed
+0/48 at -j16 and 48/48 at -j1. PROCESSORS 2 and PROCESSOR_AFFINITY
+alone still launched four simultaneous instances on that CPU, all of
+which missed the deadline. The runner controls actual batch concurrency.
+
+With both profiles pinned to CPU 4, alternate the two methods across
+four paired rounds. Start with two simultaneous CTest commands at
+``-j2 -E icount``, then one native runner invocation with ``--batches 1``.
+Reverse order each round. Direct CTest passed 25/32. All four protected
+RV32 AMP cases missed their deadlines at 104, 101, 99 and 108 remote
+rounds. Three protected RV32 SMP cases also missed. The runner passed
+32/32 with the same inputs and unchanged per-guest deadlines.
+
+With ``taskset -c 4`` applied to the native runner and ``--seconds 4140``,
+admission began at 07:37:03.974 UTC. The campaign drained after 4146.229
+seconds. Both profiles completed 409 batches each. All 3272 cases passed.
+The 818 batch intervals did not overlap, all started before the cutoff
+and all twelve loaded image hashes were unchanged. Maximum CTest times
+in seconds across both profiles were 2.010 ARM AMP, 1.325 ARM SMP,
+3.301 RV32 AMP and 2.629 RV32 SMP (rounded up to milliseconds).
+Separate three-batch runs passed 24/24 each with one and twelve CPUs.
+The latter still allowed four concurrent guests. This addresses excess
+admission by the harness. It cannot prove the cause of every historical
+miss or guarantee progress when other workloads starve QEMU.
+
+Negative tests removed the peer loader, paused QEMU with -S, omitted
+one CTest case, swapped a profile, and expired admission before the
+second profile. All campaigns returned failure. The tooling self-test
+uses seed 0x5150 for processor counts and exercises malformed reports.
+Four isolated mutations to slot arithmetic, case count, output and status
+validation were detected. The host suite passed 57/57. Coverlet console
+10.1.0 on the managed IoSoak class measured 99/102 lines and 100/118
+branches. This excludes native code, firmware and unexecuted error paths
+from any conformance claim. No byte-stream fuzzing was performed.

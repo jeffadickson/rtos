@@ -107,3 +107,18 @@ Implementation and CTest registration in ports/multicore/CMakeLists.txt.
 Verification by arm-amp-icount-* and rv-amp-icount-* plus configuration
 and missing-peer checks documented in docs/services.rst.
 <<<
+
+[REQUIREMENT]
+UID: NXR-SERVICE-011
+STATUS: Draft
+TITLE: Bound concurrent elapsed-time I/O guests across both profiles
+STATEMENT: >>>
+Inferred from issue 5. A host campaign shall allocate one shared guest
+budget using the runtime processor count and any lower operator limit.
+It shall queue work before CTest admission, preserve both deadlines,
+drain admitted batches, and record each result. Missing profiles, missing
+cases, failed guests, incomplete output or changed guest image hashes
+shall prevent success. Elapsed-time results shall exclude icount.
+Implementation in tools/Rtos.Tools/IoSoak.cs and Program.cs. Verification
+by tooling self-test and the controlled campaigns in docs/services.rst.
+<<<

@@ -12,17 +12,19 @@ internal static class Program
         @"\b(malloc|calloc|realloc|free|aligned_alloc|memalign|valloc|pvalloc|sbrk|_sbrk|_malloc_r|_calloc_r|_realloc_r|_free_r|_memalign_r|_sbrk_r|__cxa_guard_acquire|__cxa_atexit)\b|operator (new|delete)|_GLOBAL__sub_I[._]|__cxx_global_var_init|__static_initialization_and_destruction",
         RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1));
 
-    /// <summary>Dispatches audit, static-contract, or self-test commands.</summary>
+    /// <summary>Dispatches firmware checks, dual I/O campaigns and tool self-tests.</summary>
     /// <param name="args">Command followed by explicit --name value pairs.</param>
     /// <returns>Zero on success; one on rejected input, policy violation, or tool failure.</returns>
     public static async Task<int> Main(string[] args)
     {
         try
         {
-            if (args.Length == 0) throw new ArgumentException("Expected audit, static-contract, or self-test.");
+            if (args.Length == 0) throw new ArgumentException("Expected audit, static-contract, io-soak, or self-test.");
             var options = ParseOptions(args);
             switch (args[0])
             {
+                case "io-soak":
+                    return await IoSoak.Run(options);
                 case "audit":
                     return await Audit(Required(options, "nm"), Required(options, "elf"));
                 case "static-contract":
@@ -31,6 +33,7 @@ internal static class Program
                         options.GetValueOrDefault("architecture","riscue"));
                     return 0;
                 case "self-test":
+                    IoSoak.Check();
                     SelfTest();
                     return 0;
                 default: throw new ArgumentException($"Unknown command: {args[0]}");

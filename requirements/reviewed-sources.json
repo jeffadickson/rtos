@@ -122,6 +122,6 @@
   "tools/NexRT.Requirements/Program.cs": "5f2eed28f16840f1d0afd44a8c7050b50dff92bd8d47bf338eb9da75d81381e7",
   "tools/NexRT.Sim/Program.cs": "40ffee5293c003b5318a24e690b00be05fb8a5e14af50c182280d25383dcd07b",
   "tools/NexRT.Workbench/Program.cs": "b134fc5c1285476cf10b159ee54fc4bfb92ef6e8a27b7df7e5eff58d535efb41",
-  "tools/Rtos.Tools/Program.cs": "99a2cbaf24116a57a05bcd23213dbaf8d385c6562f4a26194f28a89864df1b6a",
+  "tools/Rtos.Tools/Program.cs": "0b26721aced4e84b3109ddeffe14ee28c2ad5f7e2ed27c68cf6f9e17f499e79a",
   "tools/Rtos.Tools/Rtos.Tools.csproj": "b66534f3e57e6df6e98bb31851675d626c0e5a842f4312b1fea4bdf995062d1b"
 }

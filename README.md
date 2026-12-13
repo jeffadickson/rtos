@@ -19,6 +19,10 @@ stream triggers and ordered initialization.
 See [additional services](docs/services.rst) for PollSet, PoolQueue, interrupt
 routing, priority ceilings, preemption locks and static job restart.
 
+Use the [dual-profile I/O soak runner](docs/services.rst#dual-profile-io-soak)
+to share a QEMU concurrency limit across protected and privileged builds.
+It records every batch and checks the guest images before and after the run.
+
 ## Start small
 
 To resume on another computer, follow [the Git setup instructions](GIT-START-HERE.txt)
