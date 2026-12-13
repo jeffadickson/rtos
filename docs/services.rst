@@ -269,11 +269,11 @@ verified. Both original RV32 SMP images passed when QEMU had two host
 CPUs and hit the combined check when pinned to one. That experiment
 cannot distinguish which condition failed on the historical runs.
 
-The diagnostic firmware splits those checks, prints the caller, tick,
-worker sweep counts and client progress, and elects a single UART
+The original diagnostic firmware split those checks, printed the caller, tick,
+worker sweep counts and client progress, and elected a single UART
 reporter per image. Counters are relaxed atomic samples, so they need
-not describe the same instant. AMP peers have separate images and
-report only local counters. A client-round count of 160 means that
+not describe the same instant. The original AMP peers reported only
+local counters. See issue 5 below for the shared reporter. A count of 160 means that
 client completed its loop. The time check is sampled at worker pauses,
 so the printed tick may exceed the limit. The 1 kHz tick, 7000-tick
 guard and CTest timeout were unchanged. The source was 29b7243 plus
@@ -1069,3 +1069,60 @@ Tested LF SHA-256 values
    1f1d4576eb34b45ef0717f8160aa7523795dda516fe26b9436c96fac044764e7  examples/io_stress.cpp
    b7ee24791fd8a8eaa6da1b5632594dbf6727d607b7757aa0725fa17447ffea1f  tests/io_services.cpp
    7bf9689bc97a0302adb84bb9af1c1e861d01c779b5b6add121bbc602062d234e  tests/lwip/trial.cpp
+
+Protected RV32 AMP timing and diagnostics, issue 5
+--------------------------------------------------
+
+`Issue 5 <https://github.com/jeffadickson/rtos/issues/5>`_ remains open.
+At ec14bc4 the two concurrent profile loops described above passed
+3828/3832 boots. Protected RV32 AMP had three guest deadlines and one
+silent CTest timeout in 460 boots. A timeout alone gives no evidence
+of the guest's last instruction or progress. Two AMP failure reporters
+could interleave bytes because each held its own private election flag.
+
+On 2026-12-13 UTC we repeated the 4140-second admission window twice
+under WSL with 12 logical CPUs, CTest 3.28.3, Clang 19.1.1 and QEMU 8.2.2.
+All twelve binary images matched ec14bc4. The temporary experiment set
+CTest PROCESSORS to 2 for each ordinary I/O case, excluding icount.
+Neither profile was pinned. The loops stopped admitting work together
+and drained their final batches.
+
+* 03:16:37 UTC, -j2 per profile, up to two guests total. 3122/3124
+  passed. Protected RV32 AMP passed 362/364. Batch 331 timed out with
+  no UART diagnostic. Batch 335 reached tick 7034 at the receive wait
+  with 133 remote rounds complete. WSL CPU pressure (some) over the
+  two failing batches was 37.1% and 34.8%. This is system-wide.
+* 04:25:59 UTC, -j4 per profile, restoring four concurrent guests.
+  5720/5720 passed including 684 protected RV32 AMP boots. Different
+  host conditions preclude attributing the difference to concurrency.
+  The cost change was discarded. Use -j2 per profile on the committed
+  tree to reproduce the original four-guest limit.
+
+For a controlled stressor, run three independent instances of the
+protected rv-amp CTest command on host CPU 4 concurrently with timeout
+10, draining each trio. Repeat three times per mode. Keep the normal
+7000-tick guard. Multi-thread TCG passed 0/9 and single-thread TCG
+passed 2/9. With single-thread TCG and
+``-icount shift=N,align=off,sleep=off``, shifts 3, 4 and 5 each passed
+9/9. Changing the virtual clock changes what is measured. These
+replays cannot qualify elapsed-time operation. Service notifications
+and a redundant PMP write experiment also failed to eliminate misses.
+No experimental scheduling or PMP changes were retained.
+
+For NXR-SERVICE-009 the AMP images now share the progress counters
+and terminal election word in the cold-cleared mailbox. Rebuild both
+images together. One atomic exchange elects the UART writer. No peer
+acknowledgement is needed. A local warm restart preserves the mailbox
+and occurs before the first completed remote round. SMP continues to
+use shared kernel memory. A host timeout may still leave no report.
+
+Tested examples/io_stress.cpp LF SHA-256
+``7a8af4fe0786e339d43ebe9c9c7c99056f6bd8bfdfe1176d660f75d32e929fd3``.
+The ordinary and serialized suite passed 20/20. Repeating four pinned
+trios at the normal guard gave 12/12 deadline failures, each with one
+readable report, both local clients at 160 and remote progress 101 to
+126. In disposable builds replacing 7000 with 500, three protected
+boots per architecture produced six reports with progress on both
+CPUs. Mutating only the counter storage back to private BSS lost the
+other CPU's progress in all six. No guest line or branch instrumentation
+was used. The two long campaigns preceded the reporting change.

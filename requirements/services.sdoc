@@ -85,7 +85,9 @@ STATEMENT: >>>
 The combined I/O stress firmware shall keep its 7000-tick deadline.
 When pausing, it shall distinguish a missed deadline from a rejected
 sleep and report the calling site, CPU, observed tick and progress
-counters. Only one reporter per image may emit the terminal marker.
+counters. Only one reporter per simulated machine may emit the terminal
+marker. In AMP either CPU shall sample both local and remote progress
+from the coherent mailbox without waiting for its peer.
 Implementation and verification in examples/io_stress.cpp. Evidence
 and reproduction steps in docs/services.rst. This diagnostic does not
 establish a guaranteed completion time on an oversubscribed simulator.

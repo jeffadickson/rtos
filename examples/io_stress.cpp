@@ -19,21 +19,28 @@ using ResultCode=Bridge::Result;
 constexpr unsigned rounds=160;
 constinit Thread threads[6];
 constinit Stack<8192> stacks[6];
-#if !RTOS_SMP
-struct Shared {
-    Bridge::Link link;
-    uint32_t done{}, pending{};
-};
-[[gnu::section(".mailbox")]] constinit Shared shared;
-#endif
-
 // Each counter has one writer. Diagnostics sample without taking another
 // scheduler lock. Multiple CPUs may hit the same deadline simultaneously.
 struct Progress {
     unsigned file_sweeps{}, net_sweeps{}, rounds_done[2]{}, remote_done{};
 };
+#if RTOS_SMP
 constinit Progress progress;
 constinit unsigned reporting;
+#else
+// Both images use this cold-cleared, coherent mailbox. Local BSS is
+// private and would let both CPUs write the UART on the same deadline.
+// The peer's warm restart precedes its first completed client round.
+struct Shared {
+    Bridge::Link link;
+    uint32_t done{}, pending{};
+    Progress counters;
+    unsigned reporter{};
+};
+[[gnu::section(".mailbox")]] constinit Shared shared;
+constexpr auto& progress=shared.counters;
+constexpr auto& reporting=shared.reporter;
+#endif
 
 [[noreturn]] void finish(bool pass, unsigned line=__builtin_LINE(),
                          const char* cause="check", Tick observed=0) {
