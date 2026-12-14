@@ -1,0 +1,17 @@
+[DOCUMENT]
+TITLE: NexRT timer dispatch from idle
+UID: NXR-MT6
+
+[REQUIREMENT]
+UID: NXR-MT6-001
+STATUS: Draft
+TITLE: Reconcile a direct timer wake before restoring interrupts
+STATEMENT: >>>
+Inferred from NXR-MT5-001 and RISCue MT6-001. On a direct expiry,
+the masked sleep continuation shall verify idle ownership, bank
+membership, guards and forward time, reconcile all expired tasks
+and leave later event waits armed. Checked firmware shall independently
+compare the expired set and software winner. Implementation in
+src/kernel.cpp. Verify via examples/mt2.cpp and RISCue MT6 timer
+monitor. See docs/mt2.rst for simulation evidence.
+<<<

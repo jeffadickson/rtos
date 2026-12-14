@@ -319,3 +319,34 @@ rose from 580.96 to 612.96 cycles. Total workload means were 422855.50
 and 422291.46 cycles. This comparison measures one controlled workload.
 Physical clock frequency, worst-case response, target C++ coverage
 and fault tolerance remain unmeasured.
+
+MT6 direct timer wake from idle
+-------------------------------
+
+NXR-MT6-001 is an opt-in simulation on the paired ``experimental/mt6``
+branches. Use target ``riscue-mt6`` with ``RISCUE_ROOT`` pointing to
+the matching processor checkout. Keep ``experimental/hardware-scheduler``
+as the MT5 baseline. See RISCue experiments/mt6/README.md for commands.
+
+The processor can enter a masked sleep continuation directly from idle
+when a timer expires. The continuation reads CSR 0x7d4 to reconcile
+all simultaneous expiries before restoring interrupts. Later event
+waiters remain blocked. A timeout leaves the external receiver CSR
+clear. The checked builds compare the complete mask and selected task
+with the software scheduler. Timers interrupting busy tasks still enter
+the kernel. The fixed privileged single-hart MT5 restrictions apply.
+
+The timer monitor measures acceptance through first resumed instruction.
+It excludes drain and the remaining work before sleep_for returns.
+It cannot establish an application deadline or physical interrupt latency.
+
+At four banks the two-worker image recorded 48 qualifying wakes per
+design over both routes and seeds 27, 414 and 1057. MT5 averaged 877.83
+simulated cycles to first resumed retirement. Across the same cases
+MT6 averaged 9.04. With all three application slots occupied and the
+software oracle disabled, 48 wakes per design averaged 885.92 cycles
+on MT5 and 9.00 on MT6. Across all 30 firmware runs per design, MT6
+directly handled 249 of 249 qualifying timer entries. Total simulated
+cycles were 13285269 on MT5 and 13275702 on MT6. The observed benefit
+is specific to wake latency. See the RISCue MT6 README for the exact
+coverage scope, constraints and verification commands.

@@ -682,6 +682,10 @@ bool sleep_for(Tick delay) {
 #if RTOS_SYNC && !RTOS_HW_SCHED
     if (local().current->preempt_depth) return false;
 #endif
+#if RTOS_MT6
+    // The sleeping bank keeps this pointer across the masked reschedule.
+    auto* sleeper=local().current;
+#endif
     local().current->wake = visible_ticks() + delay;
     local().current->state = State::sleeping;
 #if RTOS_BUDGET_WATCHDOG
@@ -692,6 +696,39 @@ bool sleep_for(Tick delay) {
     sync_hw_slot(*local().current);
 #endif
     port::reschedule();
+#if RTOS_MT6
+    // Only an idle timer handoff exposes a nonempty mask. The previous
+    // ready set was empty, so every set bit represents an expiry.
+    uint32_t ready;
+    asm volatile("csrr %0,0x7d4" : "=r"(ready) :: "memory");
+    if (ready) {
+        auto& tasks=registry();
+        auto* idle=&local().idle_thread;
+        const Tick now=visible_ticks();
+        const Tick elapsed=now-tasks.now;
+        if (local().current!=idle || port::mt3_ready || ready>>tasks.count ||
+            !(ready & port::mt4_bit(*sleeper)) || !elapsed || elapsed>0x7fffffffu ||
+            !guard_ok(*idle) || !guard_ok(*sleeper)) stop();
+#if RTOS_MT3_CHECK
+        tasks.advance(elapsed);
+        uint32_t expected=0;
+        for (unsigned i=0;i<tasks.count;++i)
+            if (tasks.threads[i]->state==State::ready) expected|=uint32_t{1}<<i;
+        if (ready!=expected || tasks.pick(idle,true)!=sleeper) stop();
+#else
+        tasks.now=now;
+        for (auto bits=ready;bits;bits&=bits-1)
+            tasks.threads[__builtin_ctz(bits)]->state=State::ready;
+#endif
+        port::mt4_waiting&=~ready;
+        port::mt3_ready=ready;
+#if RTOS_METRICS
+        account(time_now());
+        ++sleeper->dispatches;
+#endif
+        local().current=sleeper;
+    }
+#endif
     return true;
 }
 
