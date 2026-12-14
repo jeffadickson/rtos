@@ -430,3 +430,40 @@ The paired comparison writes exact acknowledgement histograms and
 nearest-rank percentiles from 72 simulated interrupts per profile.
 The p99 therefore equals the observed maximum. See the RISCue MT6
 README for results, hardware assumptions and coverage limits.
+
+MT6.3 firmware on MT6.2 hardware
+--------------------------------
+
+NXR-MT6-006 is enabled by default on the experimental paired build.
+Select ``-DMT63=OFF`` to keep the MT6.2 firmware. Earlier MT6 options
+also turn off this path. The RTL, bank state and CSR map are unchanged.
+
+The ordinary external interrupt path specializes cause decoding when
+no tick delta is pending. A tick advance still takes the full path.
+Both stack guards keep all four volatile checks. The port reads
+TIMEH, TIME and TIMEH again from the same RISCue mtime register and
+retries across a high-word rollover. This requires the paired core.
+The checked scheduler scans the queue once for a nonrotating decision.
+It preserves order and uses live donor priorities. This oracle is
+excluded from the ``full_stress_measured`` image. The application and
+RTL assertions remain the same as ``full_stress``.
+
+From the NexRT root run the independent selection test with Clang 19,
+LLD, CMake, Ninja and qemu-system-riscv32 installed.
+
+.. code-block:: bash
+
+   set -eu
+   test -d tests/mt63 && test -d "${TMPDIR:-/tmp}" || exit 1
+   out=$(mktemp -d)
+   test -d "$out"
+   cmake -G Ninja -S tests/mt63 -B "$out"
+   cmake --build "$out" -j 2
+   ctest --test-dir "$out" -j 2 -V </dev/null
+
+Each width runs 100000 decisions with xorshift32 initialized to
+0x6331 plus the application slot count. Cases include idle and absent
+incumbents, ties, empty ready sets, permutations and multiple donors.
+QEMU exercises the RV32 C++ selector only. For the actual interrupt,
+grant and register-bank paths use the paired Verilator runs in the
+RISCue MT6 README. All reported performance units are simulated cycles.

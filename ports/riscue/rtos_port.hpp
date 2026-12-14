@@ -26,13 +26,24 @@ inline void restore_interrupts(InterruptState previous) { if(previous & 8) asm v
 inline void idle() { asm volatile("wfi"); }
 /// Fail closed: disable interrupts and remain in the hint loop forever.
 [[noreturn]] inline void halt() { (void)mask_interrupts(); for(;;) idle(); }
-/// Read split MMIO high/low/high; retry on rollover to avoid a torn RV32 value.
-/// Board integration must provide accessible, ordered 32-bit timer registers.
+/// Read the split timer high/low/high; retry on rollover to avoid a torn RV32 value.
+/// MT6.3 uses TIME CSRs. Other builds need ordered 32-bit timer registers.
 inline uint64_t time_now() {
+#if RTOS_MT63
+    // RISCue aliases TIME and the memory-mapped timer. CSR reads remove
+    // three data-bus transactions without shortening the rollover check.
+    uint32_t hi,lo,again;
+    do {
+        asm volatile("rdtimeh %0\nrdtime %1\nrdtimeh %2"
+                     : "=r"(hi),"=r"(lo),"=r"(again) :: "memory");
+    } while (hi!=again);
+    return (uint64_t{hi}<<32)|lo;
+#else
     auto* timer=reinterpret_cast<volatile uint32_t*>(RTOS_MTIME_ADDRESS);
     uint32_t hi,lo,again;
     do { hi=timer[1]; lo=timer[0]; again=timer[1]; } while(hi!=again);
     return (uint64_t(hi)<<32)|lo;
+#endif
 }
 /// High=max, low, final high prevents a transient early compare on this board.
 /// This assumes ordered MMIO; another port must supply its own verified ordering.

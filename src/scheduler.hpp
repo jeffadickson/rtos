@@ -17,8 +17,23 @@ struct Scheduler {
     inline static uint32_t donors{};
     inline static Thread* residents[capacity]{};
 #endif
+#if RTOS_MT63
+    // Keep the uncommon donor scan out of the ordinary ready-set walk.
+    [[gnu::noinline]]
+    static uint8_t inherited(const Thread& t) {
+        auto highest=t.priority;
+        for (auto mask=donors;mask;mask&=mask-1) {
+            const auto value=residents[__builtin_ctz(mask)]->priority;
+            if (value>highest) highest=value;
+        }
+        return highest;
+    }
+#endif
     static uint8_t priority(const Thread& t) {
-#if RTOS_MT62
+#if RTOS_MT63
+        if (holder==&t) [[unlikely]] return inherited(t);
+#elif RTOS_MT62
+        // Preserve the inline MT6.2 reference for cycle comparisons.
         if (holder==&t) {
             auto highest=t.priority;
             for (auto mask=donors;mask;mask&=mask-1) {
@@ -172,6 +187,25 @@ struct Scheduler {
     }
 #endif
     Thread* pick(Thread* previous = nullptr, bool rotate = true, unsigned cpu = 0) {
+#if RTOS_MT63
+        // A nonrotating selection never changes order. Visit each registered
+        // task once. Ties retain the incumbent if eligible, otherwise the
+        // oldest ready peer. An idle or unregistered pointer gets no vote.
+        if (!rotate) {
+            Thread* winner=nullptr;
+            uint8_t highest=0;
+            for (unsigned i=0;i<count;++i) {
+                auto* candidate=threads[order[i]];
+                if (!available(*candidate,cpu)) continue;
+                const auto value=priority(*candidate);
+                if (!winner || value>highest || (value==highest && candidate==previous)) {
+                    winner=candidate;
+                    highest=value;
+                }
+            }
+            return winner;
+        }
+#else
         if (!rotate && previous && available(*previous, cpu) && contains(*previous)) {
             bool higher = false;
             for (unsigned i=0; i<count; ++i) {
@@ -182,6 +216,7 @@ struct Scheduler {
             }
             if (!higher) return previous;
         }
+#endif
         if (rotate && previous) {
             const int prev_slot = index_of(*previous);
             if (prev_slot >= 0) move_to_back(static_cast<uint8_t>(prev_slot));

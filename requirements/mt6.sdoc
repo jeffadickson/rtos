@@ -73,3 +73,17 @@ Implementation in src/kernel.cpp, src/scheduler.hpp and ports/riscue/mt4.hpp.
 Verify via examples/mt2.cpp, RISCue MT6-005, direct_monitor.cmake and
 Benchmark.cs. See docs/mt2.rst for limitations.
 <<<
+
+[REQUIREMENT]
+UID: NXR-MT6-006
+STATUS: Draft
+TITLE: Reduce resident scheduling overhead without changing policy
+STATEMENT: >>>
+Inferred for MT6.3. Preserve both four-word guard checks, account against
+the same 64-bit timer, and validate visible tick advances before ordinary
+IRQ delivery. In one nonrotating oracle pass keep the highest effective
+priority, retain an eligible tied incumbent and otherwise use oldest
+ready order. Never mutate that order on a nonrotating selection.
+Implementation in src/kernel.cpp, src/scheduler.hpp and ports/riscue/rtos_port.hpp.
+Verify via tests/mt63/choice.cpp and RISCue MT6-006 using docs/mt2.rst.
+<<<

@@ -174,8 +174,17 @@ extern "C" [[noreturn]] void rtos_entry() {
 bool guard_ok(const rtos::Thread& t) {
 #if RTOS_STACK_GUARD
     auto* words = reinterpret_cast<const volatile uint32_t*>(t.stack_begin);
+#if RTOS_MT63
+    // Keep the expected word in a register across all four volatile reads.
+    // Otherwise RV32 can rematerialize the 32-bit constant inside the mask.
+    uint32_t expected=guard_value;
+    asm("" : "+r"(expected));
+    return words[0]==expected && words[1]==expected &&
+           words[2]==expected && words[3]==expected;
+#else
     for (unsigned i = 0; i < (RTOS_HW_PROTECT ? 8u : 4u); ++i) if (words[i] != guard_value) return false;
     return true;
+#endif
 #else
     (void)t;
     return true;
@@ -1291,8 +1300,11 @@ bool user_call(rtos::Thread& t, uint32_t* frame) {
 #if RTOS_MT3
 // The vector enters on bank zero with a fresh private stack. The hardware
 // saved the interrupted bank and owns ECALL advancement. No RAM frame exists.
-template<bool CachedYield>
+template<bool CachedYield, bool External=false>
 [[noreturn]] static inline void mt3_trap_body(uint32_t cause) {
+    // A separate ordinary MEIP entry lets the compiler fold cause decoding
+    // without moving callbacks ahead of visible time or guard validation.
+    if constexpr (External) cause=0x8000000bu;
     uint32_t* frame = nullptr;
 #else
 extern "C" uint32_t* rtos_trap(uint32_t* frame, uint32_t cause) {
@@ -1639,6 +1651,9 @@ extern "C" [[noreturn]] void rtos_mt3_trap(uint32_t cause) {
     const auto stamp=rtos::visible_ticks();
     const auto delta=rtos::Tick(stamp-registry().now);
     if (delta>0x7fffffffu) stop();
+#if RTOS_MT63
+    if (!delta && rtos::port::is_external_irq(cause)) mt3_trap_body<false,true>(cause);
+#endif
     if (delta) {
 #if RTOS_MT3_CHECK
         registry().advance(delta);
