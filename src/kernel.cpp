@@ -6,6 +6,9 @@
 #if RTOS_MT3
 #include "mt3.hpp"
 #endif
+#if RTOS_MT4
+#include "mt4.hpp"
+#endif
 #include "rtos/detail/stack_watermark.hpp"
 #if RTOS_SYNC
 #include "rtos_sync.hpp"
@@ -677,6 +680,16 @@ bool sleep_for(Tick delay) {
     return true;
 }
 
+#if RTOS_MT4
+bool wait_external(Tick timeout) {
+    Lock lock;
+    auto* t=local().current;
+    if (!t || t==&local().idle_thread || !timeout || timeout>0x7fffffffu) return false;
+    port::mt4_waiting |= port::mt4_bit(*t);
+    return sleep_for(timeout);
+}
+#endif
+
 bool sleep_until(Tick& next_wake, Tick step_ticks) {
     if (!local().running || step_ticks == 0 || step_ticks > 0x7fffffffu) return false;
     Lock lock;
@@ -851,6 +864,9 @@ bool set_priority(Thread& t, uint8_t priority) {
         return false;
     }
     t.priority = priority;
+#if RTOS_MT4
+    if (local().running) port::mt4_changed=&t;
+#endif
 #if RTOS_SYNC
     Mutex::priority_changed(t);
 #endif
@@ -1121,7 +1137,14 @@ extern "C" uint32_t* rtos_trap(uint32_t* frame, uint32_t cause) {
         shared_deadline += global_ticks * local().period;
         if (global_ticks) registry().advance(static_cast<rtos::Tick>(global_ticks));
 #else
+#if RTOS_MT4 && !RTOS_MT3_CHECK
+        registry().now+=static_cast<rtos::Tick>(elapsed);
+#else
         registry().advance(static_cast<rtos::Tick>(elapsed));
+#endif
+#if RTOS_MT4
+        asm volatile("csrw 0x7cd,%0" :: "r"(registry().now) : "memory");
+#endif
 #endif
 #if RTOS_TICKLESS
         local().tickless_armed = false;
@@ -1234,8 +1257,14 @@ extern "C" uint32_t* rtos_trap(uint32_t* frame, uint32_t cause) {
 #elif RTOS_MT3
     if constexpr (CachedYield)
         next = rtos::port::mt3_select(registry(),rtos::port::mt3_ready,true);
+#if RTOS_MT4
+    else
+        next = rtos::port::mt4_dispatch(registry(),local().current,rotate,
+                                        rtos::port::is_external_irq(cause));
+#else
     else
         next = rtos::port::mt3_dispatch(registry(),local().current,rotate);
+#endif
 #if RTOS_MT3_CHECK
     // Simulation oracle only. It never selects or rewrites the hardware bank.
     rtos::Thread* reference = nullptr;

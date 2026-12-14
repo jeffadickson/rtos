@@ -1,0 +1,19 @@
+[DOCUMENT]
+TITLE: NexRT retained hardware readiness
+UID: NXR-MT4
+
+[REQUIREMENT]
+UID: NXR-MT4-001
+STATUS: Draft
+TITLE: Incremental eligibility for resident threads
+STATEMENT: >>>
+Inferred from NXR-MT3-001 and MT4-001. The opt-in fixed single-hart
+simulation shall initialize every application slot and publish sleep,
+priority, tick, external wake and exit transitions. Non-checked firmware
+shall mirror newly ready slots without scanning every thread on a tick.
+Checked firmware shall independently compare the ready mask on updates
+and the selection on every dispatch. Preserve the normal MT3 return
+protocol. Verify with examples/mt2.cpp, RISCue experiments/mt4 and
+docs/mt2.rst. Implementation in src/kernel.cpp, ports/riscue/mt4.hpp,
+ports/riscue/mt3.hpp and include/rtos.hpp.
+<<<

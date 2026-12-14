@@ -200,6 +200,12 @@ detail::WaitResult restart(Thread&);
 void yield();
 // Zero yields. Delays must be <= INT32_MAX ticks. Returns false for invalid delay.
 bool sleep_for(Tick ticks);
+#if RTOS_MT4
+/// Wait for the next ordinary external interrupt or a timeout (1..INT32_MAX).
+/// Returns false on invalid input. Events broadcast to current waiters only.
+/// A stackless fast interrupt never signals this wait.
+bool wait_external(Tick timeout);
+#endif
 /** @brief Drift-free periodic sleep: advances next_wake by period and sleeps until due.
  * Period must be in 1..INT32_MAX. If next_wake is already reached, advances next_wake
  * and returns true immediately without blocking.

@@ -14,7 +14,8 @@ inline constinit uint32_t mt3_ready{};
 
 /// Freeze one hardware choice and validate its bank before indexing the registry.
 inline Thread* mt3_select(detail::Scheduler& tasks, uint32_t ready, bool rotate) {
-    const uint32_t command=ready | (rotate ? 0x80000000u : 0u);
+    // MT4 wires the retained ready set directly to the MT3 comparator.
+    const uint32_t command=(RTOS_MT4 ? 0u : ready) | (rotate ? 0x80000000u : 0u);
     uint32_t bank;
     asm volatile("csrw 0x7c8,%1\ncsrr %0,0x7c9" : "=r"(bank) : "r"(command) : "memory");
     if (!ready && bank==RTOS_MT2_BANKS) return nullptr;

@@ -1,0 +1,61 @@
+#pragma once
+// Fixed single-hart MT4. Only bank zero can publish readiness commands.
+#include "mt3.hpp"
+
+namespace rtos::port {
+// One priority update can precede a synchronous trap. Ordinary interrupts
+// are masked across the update and ECALL. The fast vector cannot call NexRT.
+inline constinit Thread* mt4_changed{};
+inline constinit uint32_t mt4_waiting{};
+
+inline uint32_t mt4_bit(const Thread& t) {
+    return uint32_t{1} << (t.resident_bank-1);
+}
+
+inline void mt4_priority(const Thread& t) {
+    const uint32_t descriptor=(uint32_t{t.priority}<<5)|(t.resident_bank-1);
+    asm volatile("csrw 0x7c7,%0" :: "r"(descriptor) : "memory");
+}
+
+// Write one transition for the outgoing bank, then mirror only newly
+// runnable threads. Checked builds independently expire the software waits.
+inline Thread* mt4_dispatch(detail::Scheduler& tasks, Thread* current,
+                            bool rotate, bool external) {
+    if (!current) {
+        for (unsigned i=0;i<tasks.count;++i) mt4_priority(*tasks.threads[i]);
+        const uint32_t initial=(uint32_t{1}<<tasks.count)-1;
+        asm volatile("csrw 0x7ca,%0" :: "r"(initial) : "memory");
+    } else if (current->state==State::sleeping) {
+        if (mt4_waiting & mt4_bit(*current))
+            asm volatile("csrw 0x7d0,%0" :: "r"(current->wake) : "memory");
+        else
+            asm volatile("csrw 0x7cb,%0" :: "r"(current->wake) : "memory");
+    } else if (current->state==State::finished) {
+        asm volatile("csrw 0x7cc,zero" ::: "memory");
+    }
+    if (mt4_changed) {
+        mt4_priority(*mt4_changed);
+        mt4_changed=nullptr;
+    }
+    if (external) asm volatile("csrw 0x7cf,zero" ::: "memory");
+    uint32_t ready;
+    asm volatile("csrr %0,0x7ce" : "=r"(ready) :: "memory");
+    if (ready>>tasks.count) halt();
+#if RTOS_MT3_CHECK
+    uint32_t expected=0;
+    for (unsigned i=0;i<tasks.count;++i) {
+        auto& t=*tasks.threads[i];
+        const uint32_t bit=uint32_t{1}<<i;
+        if (external && (mt4_waiting & bit)) t.state=State::ready;
+        if (t.state==State::ready) expected|=bit;
+    }
+    if (ready!=expected) halt();
+#else
+    for (uint32_t woke=ready & ~mt3_ready;woke;woke&=woke-1)
+        tasks.threads[__builtin_ctz(woke)]->state=State::ready;
+#endif
+    mt4_waiting &= ~ready;
+    mt3_ready=ready;
+    return mt3_select(tasks,ready,rotate);
+}
+} // namespace rtos::port

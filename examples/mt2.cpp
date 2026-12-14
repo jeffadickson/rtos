@@ -41,6 +41,18 @@ void run(void* argument) {
     // Keep a live callee-saved value across yields and timer interrupts.
     register uint32_t live asm("s4")=expected;
     mt_ready=1;
+#if defined(RTOS_MT4_EVENTS)
+    // Normal MEIP releases all current event waiters. The independent
+    // stackless route must leave them sleeping until the timer expires.
+    if (id==0) {
+        if (rtos::wait_external(0) || rtos::wait_external(0x80000000u) ||
+            !rtos::set_priority(workers[id],255)) { mt_done=0xbad; return; }
+        const auto start=rtos::ticks();
+        if (!rtos::wait_external(3) ||
+            (mt_fast_enabled ? rtos::ticks()-start<3 : mt_ack==0) ||
+            !rtos::set_priority(workers[id],2)) { mt_done=0xbad; return; }
+    }
+#endif
     for (unsigned i=1;i<=(id<2 ? 64u : 8u);++i) {
 #if RTOS_MT3_CHECK && !defined(RTOS_MT3_FULL)
         // Force a priority inversion of the ready order while dispatch is

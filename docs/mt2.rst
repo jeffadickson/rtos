@@ -218,3 +218,60 @@ route and seed 27, disabling rotation or reusing eligibility on sleep hit
 the simulation cycle limit. Returning before selection tripped the CPU
 fatal check. These mutations were separate builds. No standalone byte
 fuzzing or new formal proof was performed.
+
+MT4 retained hardware readiness
+--------------------------------
+
+NXR-MT4-001 uses the RISCue MT4-001 experiment. Select
+``-DRTOS_TARGET_ID=riscue-mt4`` in the MT3 build loop above, with a
+fresh output directory. Use the matching RISCue experiments/mt4 tree.
+The MT4 engine is single-hart privileged PLAIN simulation. It excludes
+dynamic threads, SMP, user mode, synchronization, tickless operation
+and watchdogs. The existing production scheduler is independent.
+
+After seeding, the kernel publishes priorities and the initial ready set.
+Sleep and exit affect the outgoing bank. Priorities change on the next
+synchronous trap. Each timer interrupt publishes absolute logical time,
+and hardware compares all deadlines in parallel. The unchecked port
+reads the ready bits and updates only newly runnable thread descriptors.
+It still handles the clock, drivers, accounting, stack guards and return.
+The fixed yield path reuses the previous mask for bank validation. Only
+the hardware supplies eligibility to the MT3 selector. The checked builds
+also advance the software reference and validate masks and choices.
+
+Use ``rtos::wait_external(timeout)`` only in an MT4 application thread.
+A timeout of 1 through 2147483647 logical ticks arms the wait. Invalid
+timeouts return false. True means the wait completed, either by timeout
+or an ordinary external interrupt. The handler runs before the broadcast.
+Check device state after waking. Earlier interrupts are not queued and
+the fast vector never wakes waiters. See examples/mt2.cpp for both routes.
+
+Measurements
+~~~~~~~~~~~~
+
+On NexRT base dcf11ec with MT4 changes and the local RISCue tree based
+on 90a892f, the MT4 matrix passed 172/172 tests, including 96 firmware
+runs with 2400 ordinary sleeps, 1354 tick updates and 24 event waits.
+All 12 ordinary broadcasts reached an armed waiter. The other 12 waits
+expired under fast routing. The MT3 controls passed 80/80 at 4 and 32
+banks. Host tests passed 58/58. The RISCue MT4 README records the
+standalone RTL coverage, seeds and mutation checks. Target C++ coverage
+and FPGA timing remain unmeasured.
+
+Use the paired build procedure above with targets riscue-mt3 and
+riscue-mt4, 32 banks, seeds 1 through 24 and ``^full_normal_`` for
+both. Same toolchain as the direct return experiment. Each build ran
+31 workers, 9384 synchronous returns and 576 interrupts.
+
+==========================  ==========  ==========
+Mean simulated cycles              MT3         MT4
+==========================  ==========  ==========
+ECALL to return                 879.84      584.53
+Normal pin to ACK               678.40      565.93
+Whole workload               957659.13   816422.04
+==========================  ==========  ==========
+
+At four banks with seeds 27, 414 and 1057 on both routes, the full
+workload averaged 568.12 versus 566.77 cycles per return. Mean ACK
+increased from 194.01 to 197.01 cycles. The benefit depends on occupancy
+and interrupt phase. No worst-case bound follows from these samples.
