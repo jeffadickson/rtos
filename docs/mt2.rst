@@ -434,7 +434,7 @@ README for results, hardware assumptions and coverage limits.
 MT6.3 firmware on MT6.2 hardware
 --------------------------------
 
-NXR-MT6-006 is enabled by default on the experimental paired build.
+NXR-MT6-006 is part of the experimental paired build.
 Select ``-DMT63=OFF`` to keep the MT6.2 firmware. Earlier MT6 options
 also turn off this path. The RTL, bank state and CSR map are unchanged.
 
@@ -467,3 +467,25 @@ incumbents, ties, empty ready sets, permutations and multiple donors.
 QEMU exercises the RV32 C++ selector only. For the actual interrupt,
 grant and register-bank paths use the paired Verilator runs in the
 RISCue MT6 README. All reported performance units are simulated cycles.
+
+MT6.4 timer and external interrupt collisions
+--------------------------------------------------
+
+NXR-MT6-007 is a paired experiment with RISCue MT6-007. The default
+MT6 build now enables ``RTOS_MT64``. Set ``-DMT64=OFF`` on the paired
+CMake build to reproduce MT6.3. Do not boot the new image on the older
+core. Standalone and production targets keep the feature disabled.
+
+During ordinary bank-zero timer handling, NexRT first reconciles time
+and checks the interrupted stack. ``mt64_claim_late()`` then executes
+``csrrwi rd,0x7e1,1`` with interrupts masked. A one result means the
+controller has frozen one line in ``0x7d5``. Run its normal callback
+before selecting a bank. Keep the timer's rotation decision and signal
+external waiters only for source zero. No nested kernel stack or
+additional timer charge is needed.
+
+The poll has a finite window. An interrupt that synchronizes later
+still requires ordinary MEIP service, so the device must keep its level
+asserted until acknowledgement. A fast vector or direct timer handoff
+does not merge an external callback. This is an experimental single
+hart. See the RISCue MT6 README for collision tests and measured limits.

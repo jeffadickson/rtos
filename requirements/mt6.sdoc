@@ -87,3 +87,17 @@ ready order. Never mutate that order on a nonrotating selection.
 Implementation in src/kernel.cpp, src/scheduler.hpp and ports/riscue/rtos_port.hpp.
 Verify via tests/mt63/choice.cpp and RISCue MT6-006 using docs/mt2.rst.
 <<<
+
+[REQUIREMENT]
+UID: NXR-MT6-007
+STATUS: Draft
+TITLE: Service a timer-side external claim once
+STATEMENT: >>>
+Inferred for MT6.4. After visible time and stack validation, poll once
+during timer handling. On success invoke the frozen line's handler once
+before dispatch and retain timer rotation. Only source zero may broadcast
+an external event. Preserve standalone MEIP handling on a miss.
+Implementation in include/rtos_config.hpp, src/kernel.cpp and ports/riscue/mt4.hpp.
+Verify with RISCue MT6-007 collision regressions and the checked scheduler
+workloads documented in docs/mt2.rst.
+<<<

@@ -20,7 +20,17 @@ inline constexpr uint32_t mt6_reserved=0;
 inline constinit uint32_t mt6_reserved{};
 #endif
 
-// Frozen at MEIP acceptance. Only source zero owns wait_external.
+#if RTOS_MT64
+// One masked poll per bank-zero timer entry. Success freezes the same
+// source register as MEIP without replacing the interrupted task PC.
+inline bool mt64_claim_late() {
+    unsigned taken;
+    asm volatile("csrrwi %0,0x7e1,1" : "=r"(taken) :: "memory");
+    return taken != 0;
+}
+#endif
+
+// Frozen at ordinary or timer-side acceptance. Only line zero owns wait_external.
 inline unsigned mt6_claim() {
     unsigned line;
     asm volatile("csrr %0,0x7d5" : "=r"(line));
