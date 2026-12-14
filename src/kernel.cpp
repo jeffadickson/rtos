@@ -652,11 +652,51 @@ PreemptLock::~PreemptLock() {
 }
 #endif
 
+#if RTOS_MT61
+// The suspended task keeps its own pointer in its private register bank
+// or stack. A direct arrival is masked until both scheduler views agree.
+// Ordinary mret has already updated current and accounted the dispatch.
+static inline void mt61_arrive(Thread* self, bool grant=false) {
+    auto* previous=local().current;
+    if (previous==self) return;
+    if (!previous || !guard_ok(*previous) || !guard_ok(*self)) stop();
+    if (grant) {
+        const auto bit=port::mt4_bit(*self);
+        if (self->state!=State::sleeping ||
+            ((port::mt6_reserved | port::mt3_ready | port::mt4_waiting) & bit)) stop();
+        port::mt6_reserved|=bit;
+        port::mt3_ready|=bit;
+        self->state=State::ready;
+    }
+#if RTOS_MT3_CHECK
+    if (registry().pick(previous,!grant)!=self) stop();
+#endif
+#if RTOS_METRICS
+    account(time_now());
+    ++self->dispatches;
+#endif
+    local().current=self;
+}
+#endif
+
 void yield() {
     if (!local().running) return;
     Lock lock;
+#if RTOS_MT61
+    auto* self=local().current;
+    unsigned switched;
+    // On fallback the ECALL parks this same continuation. A peer can
+    // subsequently switch back here without passing through bank zero.
+    asm volatile("csrrwi %0,0x7d8,1" : "=r"(switched) :: "memory");
+    if (!switched) {
+        local().yield_requested=true;
+        port::reschedule();
+    }
+    mt61_arrive(self);
+#else
     local().yield_requested = true;
     port::reschedule();
+#endif
 }
 
 // Visible time freezes across a masked operation and its scheduling trap.
@@ -730,6 +770,13 @@ bool sleep_for(Tick delay) {
 #endif
         local().current=sleeper;
     }
+#if RTOS_MT61
+    // A direct MEIP also resumes within sleep_for. Its still-armed
+    // event bit belongs to wait_external, which must run the callback
+    // before reconciling the broadcast. Never credit it a semaphore.
+    else if (local().current!=sleeper && !(port::mt4_waiting & port::mt4_bit(*sleeper)))
+        mt61_arrive(sleeper,true);
+#endif
 #endif
     return true;
 }
@@ -742,6 +789,20 @@ static bool mt6_command(unsigned slot, bool post) {
     Lock lock;
     unsigned result;
     const unsigned op=slot | (post ? 4u : 0u);
+#if RTOS_MT61
+    if (post) {
+        auto* self=local().current;
+        unsigned switched;
+        // The WB result belongs to the sender's bank. The receiver
+        // may overwrite the shared IO status before this task resumes.
+        asm volatile("csrrw %0,0x7d9,%1" : "=r"(switched) : "r"(op) : "memory");
+        if (switched) {
+            mt61_arrive(self);
+            return true;
+        }
+        asm volatile("csrr %0,0x7d6" : "=r"(result) :: "memory");
+    } else
+#endif
     asm volatile("csrw 0x7d6,%1\ncsrr %0,0x7d6" : "=r"(result) : "r"(op) : "memory");
     if (post && result) {
         uint32_t status;

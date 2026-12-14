@@ -386,3 +386,22 @@ The checked workload exercises timer preemption during a busy loop,
 four competing held interrupts, timeout, token conservation and 64
 successive task releases across all four counters. See RISCue
 experiments/mt6/README.md for reproduction and measurement limits.
+
+MT6.1 direct bank switching
+---------------------------
+
+NXR-MT6-004 enables direct dispatch in the experimental paired
+``riscue-mt6`` build. The public ``yield()`` and ``hardware_post()``
+interfaces are unchanged. The port keeps interrupts masked across
+the switch and checks the incoming and outgoing guards before restoring
+the caller's mask. Only an eligible parked task or the winning semaphore
+grantee can resume directly. A suspended sender's result is private
+to its bank. The ordinary kernel path handles other selections.
+
+Use ``-DMT61_DIRECT=OFF`` for the earlier MT6 dispatcher. The paired
+RISCue ``experiments/mt6/Benchmark.cs`` command compares those paths
+with software scheduling and RAM context save, and with banked
+software scheduling. ``-DMT_BENCH_BUSY=ON`` selects two continuously
+runnable workers in the comparison firmware. The default workload
+includes timed sleeps. See the RISCue MT6 README for the command,
+measurement boundaries and simulation results.

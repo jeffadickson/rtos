@@ -75,6 +75,9 @@ void run(void* argument) {
         preemptions=16;
         for (unsigned n=0;n<64;++n) {
             if (!rtos::hardware_take(n%4,8)) { mt_done=0xbad; return; }
+            // Reuse the start mailbox after all IRQs for an observable
+            // application marker, independent of scheduler internals.
+            mt_ready=n+2;
             transfers=n+1;
         }
         if (!rtos::set_priority(workers[0],2)) {
@@ -117,7 +120,14 @@ void run(void* argument) {
             !rtos::set_priority(workers[id],2)) { mt_done=0xbad; return; }
     }
 #endif
-    for (unsigned i=1;i<=(id<2 ? 64u : 8u);++i) {
+#if defined(RTOS_MT_BUSY)
+    // Keep both workers runnable. The completion sentinel must exceed
+    // every progress value so an unfinished peer cannot look finished.
+    constexpr unsigned iterations=256;
+#else
+    constexpr unsigned iterations=64;
+#endif
+    for (unsigned i=1;i<=(id<2 ? iterations : 8u);++i) {
 #if RTOS_MT3_CHECK && !defined(RTOS_MT3_FULL)
         // Force a priority inversion of the ready order while dispatch is
         // deferred. No other worker may run until the final unlock. Vary
@@ -142,14 +152,18 @@ void run(void* argument) {
         live=live*33u+i;
         asm volatile("" : "+r"(live));
         progress[id]=i;
+#if defined(RTOS_MT_BUSY)
+        rtos::yield();
+#else
         if (i%8==0) rtos::sleep_for(1);
         else rtos::yield();
+#endif
         asm volatile("" : "+r"(live));
         if (live!=expected) { mt_done=0xbad; return; }
     }
     // Publish completion only after all workers validated their final return.
-    progress[id]=65;
-    for (unsigned peer=0;peer<count;++peer) if (progress[peer]!=65) return;
+    progress[id]=iterations+1;
+    for (unsigned peer=0;peer<count;++peer) if (progress[peer]!=iterations+1) return;
     if (!mt_done) mt_done=0x600d;
 }
 }

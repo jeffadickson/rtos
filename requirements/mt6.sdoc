@@ -43,3 +43,17 @@ post shall enter the ordinary return selection without a nested ECALL.
 Implementation in src/kernel.cpp, ports/riscue/mt4.hpp and include/rtos.hpp.
 Verify in examples/mt2.cpp full_stress and RISCue MT6-003. See docs/mt2.rst.
 <<<
+
+[REQUIREMENT]
+UID: NXR-MT6-004
+STATUS: Draft
+TITLE: Preserve scheduler state across direct switches
+STATEMENT: >>>
+With RTOS_MT61 enabled, a yielding or posting task shall preserve the
+caller mask and reconcile current task, guards and reserved grants
+before unmasking. Keep ordinary dispatch for fallback. Compare two
+equal-priority workers with RAM software, banked software and MT6.
+Implementation in src/kernel.cpp and include/rtos_config.hpp. Verify
+via examples/mt2.cpp, RISCue MT6-004 and experiments/mt6/Benchmark.cs.
+See docs/mt2.rst for scope and limitations.
+<<<
