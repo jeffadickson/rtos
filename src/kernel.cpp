@@ -38,7 +38,7 @@ namespace {
 #ifdef RTOS_NVIC_LINES
 constexpr unsigned irq_count = RTOS_NVIC_LINES;
 #else
-constexpr unsigned irq_count = RTOS_IRQ_LINES;
+constexpr unsigned irq_count = RTOS_MT6 ? 4 : RTOS_IRQ_LINES;
 #endif
 struct IrqSlot { rtos::IrqHandler handler; void* context; uint8_t priority; };
 struct Cpu {
@@ -697,27 +697,29 @@ bool sleep_for(Tick delay) {
 #endif
     port::reschedule();
 #if RTOS_MT6
-    // Only an idle timer handoff exposes a nonempty mask. The previous
-    // ready set was empty, so every set bit represents an expiry.
+    // A timer may interrupt idle or another ready application. Reconcile
+    // the newly expired set before this continuation restores MIE.
     uint32_t ready;
     asm volatile("csrr %0,0x7d4" : "=r"(ready) :: "memory");
     if (ready) {
         auto& tasks=registry();
-        auto* idle=&local().idle_thread;
+        auto* previous=local().current;
+        const auto prior=port::mt3_ready;
         const Tick now=visible_ticks();
         const Tick elapsed=now-tasks.now;
-        if (local().current!=idle || port::mt3_ready || ready>>tasks.count ||
-            !(ready & port::mt4_bit(*sleeper)) || !elapsed || elapsed>0x7fffffffu ||
-            !guard_ok(*idle) || !guard_ok(*sleeper)) stop();
+        if (!previous || (prior & ~ready) || ready>>tasks.count ||
+            (previous!=&local().idle_thread && !(prior & port::mt4_bit(*previous))) ||
+            !((ready & ~prior) & port::mt4_bit(*sleeper)) || !elapsed || elapsed>0x7fffffffu ||
+            !guard_ok(*previous) || !guard_ok(*sleeper)) stop();
 #if RTOS_MT3_CHECK
         tasks.advance(elapsed);
         uint32_t expected=0;
         for (unsigned i=0;i<tasks.count;++i)
             if (tasks.threads[i]->state==State::ready) expected|=uint32_t{1}<<i;
-        if (ready!=expected || tasks.pick(idle,true)!=sleeper) stop();
+        if (ready!=expected || tasks.pick(previous,true)!=sleeper) stop();
 #else
         tasks.now=now;
-        for (auto bits=ready;bits;bits&=bits-1)
+        for (auto bits=ready & ~prior;bits;bits&=bits-1)
             tasks.threads[__builtin_ctz(bits)]->state=State::ready;
 #endif
         port::mt4_waiting&=~ready;
@@ -731,6 +733,32 @@ bool sleep_for(Tick delay) {
 #endif
     return true;
 }
+
+#if RTOS_MT6
+// Serialize the command and status read against local interrupt handlers.
+// The hardware rejects overflow and underflow without changing the count.
+static bool mt6_command(unsigned slot, bool post) {
+    if (slot>=4) return false;
+    Lock lock;
+    unsigned result;
+    const unsigned op=slot | (post ? 4u : 0u);
+    asm volatile("csrw 0x7d6,%1\ncsrr %0,0x7d6" : "=r"(result) : "r"(op) : "memory");
+    return result!=0;
+}
+
+bool hardware_post(unsigned slot) { return mt6_command(slot,true); }
+
+bool hardware_take(unsigned slot, Tick timeout) {
+    if (slot>=4 || timeout>0x7fffffffu) return false;
+    if (!timeout) return mt6_command(slot,false);
+    const Tick start=ticks();
+    do {
+        if (mt6_command(slot,false)) return true;
+        if (!sleep_for(1)) return false;
+    } while (Tick(ticks()-start)<timeout);
+    return false;
+}
+#endif
 
 #if RTOS_MT4
 bool wait_external(Tick timeout) {
@@ -1251,7 +1279,9 @@ extern "C" uint32_t* rtos_trap(uint32_t* frame, uint32_t cause) {
             arm();
         }
 #endif
-#ifdef RTOS_NVIC_LINES
+#if RTOS_MT6
+        const unsigned line = rtos::port::mt6_claim();
+#elif defined(RTOS_NVIC_LINES)
         const unsigned line = cause - 16;
 #elif RTOS_CLIC_BASE
         const unsigned line = cause & 4095u;

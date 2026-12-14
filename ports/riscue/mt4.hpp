@@ -8,6 +8,15 @@ namespace rtos::port {
 inline constinit Thread* mt4_changed{};
 inline constinit uint32_t mt4_waiting{};
 
+#if RTOS_MT6
+// Frozen at MEIP acceptance. Only source zero owns wait_external.
+inline unsigned mt6_claim() {
+    unsigned line;
+    asm volatile("csrr %0,0x7d5" : "=r"(line));
+    return line;
+}
+#endif
+
 inline uint32_t mt4_bit(const Thread& t) {
     return uint32_t{1} << (t.resident_bank-1);
 }
@@ -21,6 +30,9 @@ inline void mt4_priority(const Thread& t) {
 // runnable threads. Checked builds independently expire the software waits.
 inline Thread* mt4_dispatch(detail::Scheduler& tasks, Thread* current,
                             bool rotate, bool external) {
+#if RTOS_MT6
+    external=external && mt6_claim()==0;
+#endif
     if (!current) {
         for (unsigned i=0;i<tasks.count;++i) mt4_priority(*tasks.threads[i]);
         const uint32_t initial=(uint32_t{1}<<tasks.count)-1;

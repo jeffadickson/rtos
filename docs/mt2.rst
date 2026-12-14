@@ -333,14 +333,13 @@ when a timer expires. The continuation reads CSR 0x7d4 to reconcile
 all simultaneous expiries before restoring interrupts. Later event
 waiters remain blocked. A timeout leaves the external receiver CSR
 clear. The checked builds compare the complete mask and selected task
-with the software scheduler. Timers interrupting busy tasks still enter
-the kernel. The fixed privileged single-hart MT5 restrictions apply.
+with the software scheduler. The fixed privileged single-hart restrictions apply.
 
 The timer monitor measures acceptance through first resumed instruction.
 It excludes drain and the remaining work before sleep_for returns.
 It cannot establish an application deadline or physical interrupt latency.
 
-At four banks the two-worker image recorded 48 qualifying wakes per
+At the idle-only baseline bd2b457 the two-worker image recorded 48 qualifying wakes per
 design over both routes and seeds 27, 414 and 1057. MT5 averaged 877.83
 simulated cycles to first resumed retirement. Across the same cases
 MT6 averaged 9.04. With all three application slots occupied and the
@@ -350,3 +349,28 @@ directly handled 249 of 249 qualifying timer entries. Total simulated
 cycles were 13285269 on MT5 and 13275702 on MT6. The observed benefit
 is specific to wake latency. See the RISCue MT6 README for the exact
 coverage scope, constraints and verification commands.
+
+MT6 busy preemption and hardware I/O
+----------------------------------------
+
+NXR-MT6-002 adds direct preemption when a newly expired masked sleeper
+wins the rotating comparison. The interrupted task remains ready. The
+receiver reconciles all expiries and checks the previous bank before
+restoring MIE. An already-ready winner takes the ordinary kernel path.
+
+In ordinary mode register handlers for lines 0 through 3 before start.
+Hold levels until acknowledged. Round-robin hardware freezes the claim
+at acceptance. Only line zero releases external waiters. Fast mode
+dedicates line zero to the fast vector and masks the other inputs.
+
+Use ``hardware_post(slot)`` and ``hardware_take(slot)`` for the four
+initially empty counters. Slots 0 through 3 hold at most 255 tokens each.
+Both operations return false on invalid slots or unavailable capacity.
+The nonblocking forms are ISR safe. A positive timeout on a take is
+task-only, retries at tick intervals and excludes the expiry tick.
+Posting does not immediately wake a task. Admission order is unspecified.
+
+Run the paired MT6 build with CTest filter ``^(io_|full_stress_)``.
+The checked workload exercises timer preemption during a busy loop,
+four competing held interrupts and token conservation. See RISCue
+experiments/mt6/README.md for reproduction and measurement limits.

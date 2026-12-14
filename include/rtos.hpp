@@ -200,6 +200,14 @@ detail::WaitResult restart(Thread&);
 void yield();
 // Zero yields. Delays must be <= INT32_MAX ticks. Returns false for invalid delay.
 bool sleep_for(Tick ticks);
+#if RTOS_MT6
+/// Increment one of four initially empty 8-bit counters. ISR safe.
+/// Invalid slots and overflow return false without changing the count.
+bool hardware_post(unsigned slot);
+/// Atomically acquire one token. Zero timeout tries once (ISR safe).
+/// Positive timeouts are task-only and retry once per tick before expiry.
+bool hardware_take(unsigned slot, Tick timeout=0);
+#endif
 #if RTOS_MT4
 /// Wait for the next ordinary external interrupt or a timeout (1..INT32_MAX).
 /// Returns false on invalid input. Events broadcast to current waiters only.

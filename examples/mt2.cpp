@@ -34,13 +34,47 @@ rtos::Stack<1024> stacks[count];
 #endif
 rtos::Thread workers[count];
 volatile unsigned progress[count];
+#if defined(RTOS_MT6_STRESS)
+// The bench offers four simultaneous held levels in six groups.
+// Each handler must be called once per group in rotating order.
+void normal(void* context) {
+    const unsigned line=reinterpret_cast<uintptr_t>(context);
+    if (line!=mt_ack%4 || !rtos::hardware_post(line)) mt_done=0xbad;
+    mt_ack=mt_ack+1;
+}
+volatile unsigned preemptions;
+#else
 void normal(void*) { mt_ack=mt_ack+1; }
+#endif
 void run(void* argument) {
     const unsigned id=reinterpret_cast<uintptr_t>(argument);
     uint32_t expected=0x27510000u+id;
     // Keep a live callee-saved value across yields and timer interrupts.
     register uint32_t live asm("s4")=expected;
     mt_ready=1;
+#if defined(RTOS_MT6_STRESS)
+    if (id==0) {
+        if (!rtos::set_priority(workers[0],255)) { mt_done=0xbad; return; }
+        for (unsigned epoch=1;epoch<=16;++epoch) {
+            const auto start=rtos::ticks();
+            if (!rtos::sleep_for(1) || rtos::ticks()==start) { mt_done=0xbad; return; }
+            preemptions=epoch;
+        }
+        // No other consumer exists. Every acknowledged source must
+        // account for exactly six tokens, including simultaneous requests.
+        for (unsigned slot=0;slot<4;++slot) {
+            for (unsigned j=0;j<6;++j)
+                if (!rtos::hardware_take(slot)) { mt_done=0xbad; return; }
+            if (rtos::hardware_take(slot)) { mt_done=0xbad; return; }
+        }
+        if (rtos::hardware_take(0,2) || !rtos::set_priority(workers[0],2)) {
+            mt_done=0xbad; return;
+        }
+    } else if (id==1) {
+        // No ECALL here. Only hardware preemption can resume worker 0.
+        while (preemptions<16) asm volatile("" : "+r"(live));
+    }
+#endif
 #if defined(RTOS_MT_BURST)
     // First challenge incumbent retention at equal priority. Then verify
     // eight priority handoffs, with each level acknowledged before return.
@@ -108,7 +142,14 @@ extern "C" int main() {
     for (unsigned i=0;i<count;++i)
         if (!rtos::create(workers[i],run,reinterpret_cast<void*>(i),2,stacks[i])) return 1;
     (void)mt_fast_enabled; // Keep the same test control word in the RAM image.
+#if defined(RTOS_MT6_STRESS)
+    if (rtos::hardware_take(4) || rtos::hardware_post(4) ||
+        rtos::register_external_irq(4,normal,nullptr)) return 2;
+    for (unsigned line=0;line<4;++line)
+        if (!rtos::register_external_irq(line,normal,reinterpret_cast<void*>(line))) return 2;
+#else
     if (!rtos::register_external_irq(normal)) return 2;
+#endif
 #if RTOS_MT2_BANKS
     if (mt_fast_enabled) asm volatile("csrw 0x7c5,%0" :: "r"(&mt_fast) : "memory");
 #endif
