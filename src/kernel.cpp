@@ -576,6 +576,10 @@ bool register_budget_fault_hook(BudgetFaultHook hook) {
 #endif
     local().deadline = now + local().period;
     arm();
+#if RTOS_MT5
+    // Capture the first absolute mtime compare and the fixed tick stride.
+    asm volatile("csrw 0x7d1,%0" :: "r"(local().period) : "memory");
+#endif
     port::enable_timer();
 #if RTOS_SMP && RTOS_SMP_PARK
     gate.enable_wait(cpu_id());
@@ -655,6 +659,17 @@ void yield() {
     port::reschedule();
 }
 
+// Visible time freezes across a masked operation and its scheduling trap.
+static Tick visible_ticks() {
+#if RTOS_MT5
+    Tick stamp;
+    asm volatile("csrr %0,0x7d2" : "=r"(stamp) :: "memory");
+    return stamp;
+#else
+    return registry().now;
+#endif
+}
+
 bool sleep_for(Tick delay) {
     if (!local().running || delay > 0x7fffffffu) return false;
     if (!delay) {
@@ -667,7 +682,7 @@ bool sleep_for(Tick delay) {
 #if RTOS_SYNC && !RTOS_HW_SCHED
     if (local().current->preempt_depth) return false;
 #endif
-    local().current->wake = registry().now + delay;
+    local().current->wake = visible_ticks() + delay;
     local().current->state = State::sleeping;
 #if RTOS_BUDGET_WATCHDOG
     local().current->slice_cycles = 0;
@@ -686,7 +701,38 @@ bool wait_external(Tick timeout) {
     auto* t=local().current;
     if (!t || t==&local().idle_thread || !timeout || timeout>0x7fffffffu) return false;
     port::mt4_waiting |= port::mt4_bit(*t);
+#if RTOS_MT5
+    if (!sleep_for(timeout)) return false;
+    // A hardware handoff resumes inside both masks. Handle the level IRQ
+    // on the receiver's stack before restoring MIE. No second dispatch.
+    unsigned bank;
+    asm volatile("csrr %0,0x7d3" : "=r"(bank) :: "memory");
+    if (bank) {
+        auto* outgoing=local().current;
+        auto& irq=local().irq[0];
+        if (bank!=t->resident_bank || !outgoing || !irq.handler ||
+            !guard_ok(*outgoing) || !guard_ok(*t)) stop();
+        irq.handler(irq.context);
+#if RTOS_METRICS
+        account(time_now());
+        ++t->dispatches;
+#endif
+        // The same edge released every armed waiter, even though only
+        // the highest-ranked one was granted the processor.
+        const auto released=port::mt4_waiting;
+        for (auto bits=released;bits;bits&=bits-1)
+            registry().threads[__builtin_ctz(bits)]->state=State::ready;
+        port::mt3_ready|=released;
+        port::mt4_waiting=0;
+#if RTOS_MT3_CHECK
+        if (registry().pick(outgoing,false)!=t) stop();
+#endif
+        local().current=t;
+    }
+    return true;
+#else
     return sleep_for(timeout);
+#endif
 }
 #endif
 
@@ -698,7 +744,7 @@ bool sleep_until(Tick& next_wake, Tick step_ticks) {
 #endif
     const Tick target = next_wake + step_ticks;
     next_wake = target;
-    const Tick remaining = static_cast<Tick>(target - registry().now);
+    const Tick remaining = static_cast<Tick>(target - visible_ticks());
     if (remaining == 0 || remaining >= 0x80000000u) {
         return true; // Deadline already due; no drift accumulated.
     }
@@ -838,7 +884,7 @@ Result wait_notification_at(unsigned index, uint32_t& received, Tick timeout, ui
 
 Tick ticks() {
     Lock lock;
-    return registry().now;
+    return visible_ticks();
 }
 
 [[noreturn]] void exit() {
@@ -1122,6 +1168,7 @@ extern "C" uint32_t* rtos_trap(uint32_t* frame, uint32_t cause) {
         rtos::port::ack_ipi();
 #endif
     } else if (rtos::port::is_tick(cause)) {
+#if !RTOS_MT5
         const auto now = time_now();
         const auto elapsed = rtos::detail::elapsed_ticks(now, local().deadline, local().period);
         // Fail closed if masking exceeded the wrap-safe sleep comparison horizon.
@@ -1150,6 +1197,7 @@ extern "C" uint32_t* rtos_trap(uint32_t* frame, uint32_t cause) {
         local().tickless_armed = false;
 #endif
         arm();
+#endif
         rotate = (RTOS_ROUND_ROBIN != 0);
     } else if (rtos::port::is_external_irq(cause)) {
 
@@ -1361,6 +1409,19 @@ extern "C" uint32_t* rtos_trap(uint32_t* frame, uint32_t cause) {
 
 #if RTOS_MT3
 extern "C" [[noreturn]] void rtos_mt3_trap(uint32_t cause) {
+#if RTOS_MT5
+    const auto stamp=rtos::visible_ticks();
+    const auto delta=rtos::Tick(stamp-registry().now);
+    if (delta>0x7fffffffu) stop();
+    if (delta) {
+#if RTOS_MT3_CHECK
+        registry().advance(delta);
+#else
+        registry().now=stamp;
+#endif
+        mt3_trap_body<false>(cause);
+    }
+#endif
 #if !RTOS_SYNC && !RTOS_TICKLESS && !RTOS_BUDGET_WATCHDOG
     // Only an explicit yield preserves the fixed profile's published set.
     // Specialize the same trap body so guards, accounting and the simulation

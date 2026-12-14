@@ -227,6 +227,10 @@ static_assert((RTOS_CLIC_BASE & 3) == 0 && RTOS_CLIC_BASE <= UINT32_MAX - 4*RTOS
 #ifndef RTOS_MT4
 #define RTOS_MT4 0
 #endif
+#ifndef RTOS_MT5
+#define RTOS_MT5 0
+#endif
+static_assert(!RTOS_MT5 || RTOS_MT4, "MT5 requires retained readiness");
 static_assert(!RTOS_MT4 || (RTOS_MT3 && !RTOS_SYNC && !RTOS_TICKLESS &&
     !RTOS_BUDGET_WATCHDOG && !RTOS_STARVATION_TICKS), "MT4 requires the fixed MT3 profile");
 static_assert(!RTOS_MT3 || RTOS_MT2_BANKS, "MT3 needs resident banks");

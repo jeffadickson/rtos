@@ -41,6 +41,21 @@ void run(void* argument) {
     // Keep a live callee-saved value across yields and timer interrupts.
     register uint32_t live asm("s4")=expected;
     mt_ready=1;
+#if defined(RTOS_MT_BURST)
+    // First challenge incumbent retention at equal priority. Then verify
+    // eight priority handoffs, with each level acknowledged before return.
+    if (id==0) {
+        if (!rtos::wait_external(8) || mt_ack!=1 || !rtos::set_priority(workers[id],255)) {
+            mt_done=0xbad; return;
+        }
+        for (unsigned i=2;i<=9;++i) {
+            if (!rtos::wait_external(8) || mt_ack!=i) { mt_done=0xbad; return; }
+            // Mark application progress after both wait return and device ACK.
+            mt_ready=i;
+        }
+        if (!rtos::set_priority(workers[id],2)) { mt_done=0xbad; return; }
+    }
+#endif
 #if defined(RTOS_MT4_EVENTS)
     // Normal MEIP releases all current event waiters. The independent
     // stackless route must leave them sleeping until the timer expires.

@@ -1,0 +1,19 @@
+[DOCUMENT]
+TITLE: NexRT periodic time and direct event dispatch
+UID: NXR-MT5
+
+[REQUIREMENT]
+UID: NXR-MT5-001
+STATUS: Draft
+TITLE: Resume a waiting resident task with interrupts masked
+STATEMENT: >>>
+Inferred from NXR-MT4-001 and RISCue MT5-001. The opt-in single-hart
+profile shall configure a periodic clock once and use its published
+time for waits. A direct ordinary interrupt receiver shall validate
+the bank and stack guards, service the interrupt before restoring MIE
+and reconcile all released waiters with software. Checked builds shall
+compare the winner with software selection. Preserve the fast handler
+and ordinary fallback. Implementation in src/kernel.cpp and
+include/rtos_config.hpp. Verify with examples/mt2.cpp and RISCue
+experiments/mt5/monitor.cmake. See docs/mt2.rst for measured scope.
+<<<

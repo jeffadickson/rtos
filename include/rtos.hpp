@@ -204,6 +204,8 @@ bool sleep_for(Tick ticks);
 /// Wait for the next ordinary external interrupt or a timeout (1..INT32_MAX).
 /// Returns false on invalid input. Events broadcast to current waiters only.
 /// A stackless fast interrupt never signals this wait.
+/// In MT5 the winning waiter's stack must also fit the ordinary IRQ
+/// handler. The direct route invokes it with interrupts still masked.
 bool wait_external(Tick timeout);
 #endif
 /** @brief Drift-free periodic sleep: advances next_wake by period and sleeps until due.

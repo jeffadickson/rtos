@@ -275,3 +275,47 @@ At four banks with seeds 27, 414 and 1057 on both routes, the full
 workload averaged 568.12 versus 566.77 cycles per return. Mean ACK
 increased from 194.01 to 197.01 cycles. The benefit depends on occupancy
 and interrupt phase. No worst-case bound follows from these samples.
+
+MT5 periodic clock and direct wake
+----------------------------------
+
+Use the MT4 simulation procedure with target ``riscue-mt5`` and the
+matching RISCue MT5-001 overlay. NXR-MT5-001 is a draft, privileged
+single-hart experiment. The clock captures the first compare and stride
+at boot. It counts elapsed periods even in a masked region and publishes
+them together when safe. The kernel consumes visible ticks on ordinary
+traps. Timer dispatch still uses the kernel.
+
+When an armed waiter wins nonrotating selection, ordinary MEIP can
+redirect the processor to the masked continuation of ``wait_external``.
+Budget the ordinary IRQ callback on every eligible receiver stack.
+The callback must acknowledge the device before returning and obey
+interrupt-context restrictions. The interrupted thread remains the
+accounting owner through acknowledgement. The receiver reconciles the
+broadcast before unmasking. Fast interrupts leave event waits untouched.
+
+The four-bank comparison used Verilator 5.048 and Clang 19.1.1 with
+RV32IM Zicsr, C++20, -O3 and loop and SLP vectorization enabled.
+See the RISCue MT5 README for reproduction. The measured image disables
+the software selection comparator. Each of seeds 1 through 24 challenges
+an incumbent tie before eight higher-priority waits. These are mean
+cycles from the asserted pin over 192 higher-priority waits per design.
+
+===================================  =========  =========
+Milestone                                  MT4        MT5
+===================================  =========  =========
+Receiver bank active                    884.76       4.54
+First receiver retirement               892.76      12.76
+Device acknowledgement                  278.76     254.76
+Application store after wait return     962.76     694.76
+===================================  =========  =========
+
+MT4 acknowledges on the kernel stack before switching. MT5 retires
+the wait continuation first. The application marker includes callback,
+software bookkeeping and the application's ACK check. Observed peaks
+were 987 and 719 cycles respectively. Across all 24 interrupts per run
+mean ACK changed from 340.33 to 339.91 cycles. Mean ECALL return cost
+rose from 580.96 to 612.96 cycles. Total workload means were 422855.50
+and 422291.46 cycles. This comparison measures one controlled workload.
+Physical clock frequency, worst-case response, target C++ coverage
+and fault tolerance remain unmeasured.
