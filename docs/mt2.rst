@@ -367,10 +367,22 @@ Use ``hardware_post(slot)`` and ``hardware_take(slot)`` for the four
 initially empty counters. Slots 0 through 3 hold at most 255 tokens each.
 Both operations return false on invalid slots or unavailable capacity.
 The nonblocking forms are ISR safe. A positive timeout on a take is
-task-only, retries at tick intervals and excludes the expiry tick.
-Posting does not immediately wake a task. Admission order is unspecified.
+task-only. If the first attempt fails it blocks once, with a deadline
+at most INT32_MAX ticks ahead. An already published expiry wins over a
+later release.
+
+NXR-MT6-003 reserves a posted token for one matching sleeper in rotating
+bank order. The hardware removes the timeout and marks that bank ready
+at post retirement. The grantee consumes the reservation on resume.
+Other callers cannot steal the token. Scheduling still uses task priority.
+A higher-priority receiver preempts the posting task before post returns.
+An ordinary interrupt schedules after the callback. While a semaphore
+waiter is armed, external events use bank zero to account for all wakeups
+before choosing the next bank. A hardware ready transition does not imply
+that application code executes on that same edge.
 
 Run the paired MT6 build with CTest filter ``^(io_|full_stress_)``.
 The checked workload exercises timer preemption during a busy loop,
-four competing held interrupts and token conservation. See RISCue
+four competing held interrupts, timeout, token conservation and 64
+successive task releases across all four counters. See RISCue
 experiments/mt6/README.md for reproduction and measurement limits.

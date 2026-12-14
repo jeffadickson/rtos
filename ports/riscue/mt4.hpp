@@ -9,6 +9,12 @@ inline constinit Thread* mt4_changed{};
 inline constinit uint32_t mt4_waiting{};
 
 #if RTOS_MT6
+// The local mask covers the failed take through the sleeping ECALL.
+// Only that trap consumes the pending channel. Reservations persist
+// independently until their owning task next runs.
+inline constinit unsigned mt6_arm_channel{};
+inline constinit uint32_t mt6_reserved{};
+
 // Frozen at MEIP acceptance. Only source zero owns wait_external.
 inline unsigned mt6_claim() {
     unsigned line;
@@ -42,6 +48,12 @@ inline Thread* mt4_dispatch(detail::Scheduler& tasks, Thread* current,
             asm volatile("csrw 0x7d0,%0" :: "r"(current->wake) : "memory");
         else
             asm volatile("csrw 0x7cb,%0" :: "r"(current->wake) : "memory");
+#if RTOS_MT6
+        if (mt6_arm_channel) {
+            asm volatile("csrw 0x7d7,%0" :: "r"(mt6_arm_channel-1) : "memory");
+            mt6_arm_channel=0;
+        }
+#endif
     } else if (current->state==State::finished) {
         asm volatile("csrw 0x7cc,zero" ::: "memory");
     }

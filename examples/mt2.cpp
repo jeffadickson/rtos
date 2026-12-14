@@ -43,6 +43,7 @@ void normal(void* context) {
     mt_ack=mt_ack+1;
 }
 volatile unsigned preemptions;
+volatile unsigned transfers;
 #else
 void normal(void*) { mt_ack=mt_ack+1; }
 #endif
@@ -55,24 +56,38 @@ void run(void* argument) {
 #if defined(RTOS_MT6_STRESS)
     if (id==0) {
         if (!rtos::set_priority(workers[0],255)) { mt_done=0xbad; return; }
+        // The bench holds off the first four-pin group until this task
+        // blocks. Source zero must grant the token from its ISR.
+        if (!rtos::hardware_take(0,8)) { mt_done=0xbad; return; }
         for (unsigned epoch=1;epoch<=16;++epoch) {
             const auto start=rtos::ticks();
             if (!rtos::sleep_for(1) || rtos::ticks()==start) { mt_done=0xbad; return; }
-            preemptions=epoch;
+            if (epoch<16) preemptions=epoch;
         }
         // No other consumer exists. Every acknowledged source must
         // account for exactly six tokens, including simultaneous requests.
         for (unsigned slot=0;slot<4;++slot) {
-            for (unsigned j=0;j<6;++j)
+            for (unsigned j=slot==0 ? 1u : 0u;j<6;++j)
                 if (!rtos::hardware_take(slot)) { mt_done=0xbad; return; }
             if (rtos::hardware_take(slot)) { mt_done=0xbad; return; }
         }
-        if (rtos::hardware_take(0,2) || !rtos::set_priority(workers[0],2)) {
+        if (rtos::hardware_take(0,2)) { mt_done=0xbad; return; }
+        preemptions=16;
+        for (unsigned n=0;n<64;++n) {
+            if (!rtos::hardware_take(n%4,8)) { mt_done=0xbad; return; }
+            transfers=n+1;
+        }
+        if (!rtos::set_priority(workers[0],2)) {
             mt_done=0xbad; return;
         }
     } else if (id==1) {
         // No ECALL here. Only hardware preemption can resume worker 0.
         while (preemptions<16) asm volatile("" : "+r"(live));
+        // The higher-priority receiver must run before post returns.
+        for (unsigned n=0;n<64;++n)
+            if (!rtos::hardware_post(n%4) || transfers!=n+1 || rtos::hardware_take(n%4)) {
+                mt_done=0xbad; return;
+            }
     }
 #endif
 #if defined(RTOS_MT_BURST)

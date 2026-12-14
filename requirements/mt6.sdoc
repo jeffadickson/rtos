@@ -30,3 +30,16 @@ task acquisition. See include/rtos.hpp, src/kernel.cpp and
 ports/riscue/mt4.hpp. Verify with examples/mt2.cpp full_stress and
 RISCue MT6-002. See docs/mt2.rst for limits.
 <<<
+
+[REQUIREMENT]
+UID: NXR-MT6-003
+STATUS: Draft
+TITLE: Immediate hardware semaphore wake
+STATEMENT: >>>
+Block once after a failed timed take while excluding intervening posts.
+Return true only to the reserved grantee and false on timeout. A task
+post shall schedule a higher-priority grantee before returning. An IRQ
+post shall enter the ordinary return selection without a nested ECALL.
+Implementation in src/kernel.cpp, ports/riscue/mt4.hpp and include/rtos.hpp.
+Verify in examples/mt2.cpp full_stress and RISCue MT6-003. See docs/mt2.rst.
+<<<

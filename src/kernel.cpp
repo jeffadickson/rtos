@@ -743,6 +743,24 @@ static bool mt6_command(unsigned slot, bool post) {
     unsigned result;
     const unsigned op=slot | (post ? 4u : 0u);
     asm volatile("csrw 0x7d6,%1\ncsrr %0,0x7d6" : "=r"(result) : "r"(op) : "memory");
+    if (post && result) {
+        uint32_t status;
+        asm volatile("csrr %0,0x7d7" : "=r"(status) :: "memory");
+        const auto grant=status & 0x7fffffffu;
+        if (grant) {
+            if ((grant & (grant-1)) || grant>>registry().count ||
+                (grant & (port::mt6_reserved | port::mt3_ready | port::mt4_waiting))) stop();
+            auto* receiver=registry().threads[__builtin_ctz(grant)];
+            if (receiver->state!=State::sleeping) stop();
+            port::mt6_reserved|=grant;
+            port::mt3_ready|=grant;
+            receiver->state=State::ready;
+            // Bank zero already dispatches after the callback. A task
+            // yields immediately when a higher priority was released.
+            if (!(status>>31) && receiver->priority>local().current->priority)
+                port::reschedule();
+        }
+    }
     return result!=0;
 }
 
@@ -751,12 +769,20 @@ bool hardware_post(unsigned slot) { return mt6_command(slot,true); }
 bool hardware_take(unsigned slot, Tick timeout) {
     if (slot>=4 || timeout>0x7fffffffu) return false;
     if (!timeout) return mt6_command(slot,false);
-    const Tick start=ticks();
-    do {
-        if (mt6_command(slot,false)) return true;
-        if (!sleep_for(1)) return false;
-    } while (Tick(ticks()-start)<timeout);
-    return false;
+    Lock lock;
+    auto* self=local().current;
+    if (!local().running || !self || self==&local().idle_thread) return false;
+    if (mt6_command(slot,false)) return true;
+    const auto bit=port::mt4_bit(*self);
+    port::mt6_arm_channel=slot+1;
+    if (!sleep_for(timeout)) {
+        port::mt6_arm_channel=0;
+        return false;
+    }
+    // A post reserved the token at retirement, so never take it twice.
+    const bool received=(port::mt6_reserved & bit)!=0;
+    port::mt6_reserved&=~bit;
+    return received;
 }
 #endif
 

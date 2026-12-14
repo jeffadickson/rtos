@@ -201,11 +201,12 @@ void yield();
 // Zero yields. Delays must be <= INT32_MAX ticks. Returns false for invalid delay.
 bool sleep_for(Tick ticks);
 #if RTOS_MT6
-/// Increment one of four initially empty 8-bit counters. ISR safe.
+/// Release one blocked waiter or increment an initially empty 8-bit counter.
+/// Safe from an ordinary ISR. A higher-priority grantee preempts a posting task.
 /// Invalid slots and overflow return false without changing the count.
 bool hardware_post(unsigned slot);
 /// Atomically acquire one token. Zero timeout tries once (ISR safe).
-/// Positive timeouts are task-only and retry once per tick before expiry.
+/// Positive timeouts block once until a reserved grant or expiry (task-only).
 bool hardware_take(unsigned slot, Tick timeout=0);
 #endif
 #if RTOS_MT4
