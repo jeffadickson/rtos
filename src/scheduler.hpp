@@ -11,7 +11,23 @@ inline bool ranges_overlap(uintptr_t a, size_t a_bytes, uintptr_t b, size_t b_by
 // Bounded O(thread count) scheduling; no allocation and no intrusive user lists.
 struct Scheduler {
     static constexpr unsigned capacity = RTOS_MAX_THREADS;
+#if RTOS_MT62
+    // Mirror for snapshots, software preemption decisions and the oracle.
+    inline static Thread* holder{};
+    inline static uint32_t donors{};
+    inline static Thread* residents[capacity]{};
+#endif
     static uint8_t priority(const Thread& t) {
+#if RTOS_MT62
+        if (holder==&t) {
+            auto highest=t.priority;
+            for (auto mask=donors;mask;mask&=mask-1) {
+                const auto value=residents[__builtin_ctz(mask)]->priority;
+                if (value>highest) highest=value;
+            }
+            return highest;
+        }
+#endif
 #if RTOS_SYNC
         return t.effective_priority;
 #else

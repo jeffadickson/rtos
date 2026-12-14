@@ -555,6 +555,13 @@ bool register_budget_fault_hook(BudgetFaultHook hook) {
     for (unsigned i=0; i<=registry().count; ++i) {
         auto& t = i==registry().count ? local().idle_thread : *registry().threads[i];
         t.resident_bank = static_cast<uint8_t>(i==registry().count ? RTOS_MT2_BANKS : i+1);
+#if RTOS_MT62
+        // Publish the identity and inclusive SP interval before the PC.
+        if (i<registry().count) detail::Scheduler::residents[i]=&t;
+        port::select_bank(t.resident_bank);
+        asm volatile("csrw 0x7da,%0\ncsrw 0x7db,%1\ncsrw 0x7dc,%2"
+            :: "r"(&t),"r"(t.stack_begin+16),"r"(t.stack_begin+t.stack_bytes) : "memory");
+#endif
         port::seed_bank(t.resident_bank,t.context);
         t.context = nullptr;
     }
@@ -657,6 +664,16 @@ PreemptLock::~PreemptLock() {
 // or stack. A direct arrival is masked until both scheduler views agree.
 // Ordinary mret has already updated current and accounted the dispatch.
 static inline void mt61_arrive(Thread* self, bool grant=false) {
+#if RTOS_MT62
+    // Hardware already changed banks. The checked build also retains the
+    // suspended task pointer as an independent identity oracle.
+    Thread* active;
+    asm volatile("csrr %0,0x7da" : "=r"(active) :: "memory");
+#if RTOS_MT3_CHECK
+    if (self!=active) stop();
+#endif
+    self=active;
+#endif
     auto* previous=local().current;
     if (previous==self) return;
     if (!previous || !guard_ok(*previous) || !guard_ok(*self)) stop();
@@ -664,7 +681,9 @@ static inline void mt61_arrive(Thread* self, bool grant=false) {
         const auto bit=port::mt4_bit(*self);
         if (self->state!=State::sleeping ||
             ((port::mt6_reserved | port::mt3_ready | port::mt4_waiting) & bit)) stop();
+#if !RTOS_MT62
         port::mt6_reserved|=bit;
+#endif
         port::mt3_ready|=bit;
         self->state=State::ready;
     }
@@ -813,12 +832,14 @@ static bool mt6_command(unsigned slot, bool post) {
                 (grant & (port::mt6_reserved | port::mt3_ready | port::mt4_waiting))) stop();
             auto* receiver=registry().threads[__builtin_ctz(grant)];
             if (receiver->state!=State::sleeping) stop();
+#if !RTOS_MT62
             port::mt6_reserved|=grant;
+#endif
             port::mt3_ready|=grant;
             receiver->state=State::ready;
             // Bank zero already dispatches after the callback. A task
             // yields immediately when a higher priority was released.
-            if (!(status>>31) && receiver->priority>local().current->priority)
+            if (!(status>>31) && detail::Scheduler::priority(*receiver)>detail::Scheduler::priority(*local().current))
                 port::reschedule();
         }
     }
@@ -826,6 +847,52 @@ static bool mt6_command(unsigned slot, bool post) {
 }
 
 bool hardware_post(unsigned slot) { return mt6_command(slot,true); }
+#if RTOS_MT62
+uint64_t hardware_task_cycles() {
+    uint32_t high,low,again;
+    do {
+        asm volatile("csrr %0,0x7de\ncsrr %1,0x7dd\ncsrr %2,0x7de"
+            : "=r"(high),"=r"(low),"=r"(again) :: "memory");
+    } while (high!=again);
+    return (uint64_t{high}<<32)|low;
+}
+
+// The CSR returns the owner before the serialized operation. The hardware
+// tracks donors by bank. The software oracle computes their maximum from
+// the registry so checked builds can challenge every scheduling decision.
+bool hardware_mutex_lock() {
+    for (;;) {
+        {
+            Lock lock;
+            Thread* self;
+            asm volatile("csrr %0,0x7da" : "=r"(self) :: "memory");
+            if (!local().running || !self || self==&local().idle_thread) return false;
+            unsigned owner;
+            asm volatile("csrrwi %0,0x7e0,1" : "=r"(owner) :: "memory");
+            if (!owner) return true;
+            if (owner==self->resident_bank) return false;
+            if (owner>registry().count) stop();
+            detail::Scheduler::holder=registry().threads[owner-1];
+            detail::Scheduler::donors|=port::mt4_bit(*self);
+        }
+        yield();
+    }
+}
+
+bool hardware_mutex_unlock() {
+    Lock lock;
+    Thread* self;
+    asm volatile("csrr %0,0x7da" : "=r"(self) :: "memory");
+    if (!local().running || !self || self==&local().idle_thread) return false;
+    unsigned owner;
+    asm volatile("csrrwi %0,0x7e0,2" : "=r"(owner) :: "memory");
+    if (owner!=self->resident_bank) return false;
+    detail::Scheduler::holder=nullptr;
+    detail::Scheduler::donors=0;
+    port::reschedule();
+    return true;
+}
+#endif
 
 bool hardware_take(unsigned slot, Tick timeout) {
     if (slot>=4 || timeout>0x7fffffffu) return false;
@@ -834,15 +901,20 @@ bool hardware_take(unsigned slot, Tick timeout) {
     auto* self=local().current;
     if (!local().running || !self || self==&local().idle_thread) return false;
     if (mt6_command(slot,false)) return true;
-    const auto bit=port::mt4_bit(*self);
+    [[maybe_unused]] const auto bit=port::mt4_bit(*self);
     port::mt6_arm_channel=slot+1;
     if (!sleep_for(timeout)) {
         port::mt6_arm_channel=0;
         return false;
     }
     // A post reserved the token at retirement, so never take it twice.
+#if RTOS_MT62
+    unsigned received;
+    asm volatile("csrrw %0,0x7df,zero" : "=r"(received) :: "memory");
+#else
     const bool received=(port::mt6_reserved & bit)!=0;
     port::mt6_reserved&=~bit;
+#endif
     return received;
 }
 #endif

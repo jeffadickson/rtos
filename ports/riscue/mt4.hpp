@@ -13,7 +13,12 @@ inline constinit uint32_t mt4_waiting{};
 // Only that trap consumes the pending channel. Reservations persist
 // independently until their owning task next runs.
 inline constinit unsigned mt6_arm_channel{};
+#if RTOS_MT62
+// Duplicate grants are rejected at retirement before a task may resume.
+inline constexpr uint32_t mt6_reserved=0;
+#else
 inline constinit uint32_t mt6_reserved{};
+#endif
 
 // Frozen at MEIP acceptance. Only source zero owns wait_external.
 inline unsigned mt6_claim() {

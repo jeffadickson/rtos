@@ -238,6 +238,10 @@ static_assert(!RTOS_MT6 || RTOS_MT5, "MT6 requires the MT5 periodic clock");
 #define RTOS_MT61 0
 #endif
 static_assert(!RTOS_MT61 || RTOS_MT6, "Direct bank switches require MT6");
+#ifndef RTOS_MT62
+#define RTOS_MT62 0
+#endif
+static_assert(!RTOS_MT62 || RTOS_MT61, "Resident bookkeeping requires direct transfers");
 static_assert(!RTOS_MT6 || RTOS_ROUND_ROBIN, "MT6 timer preemption uses rotating selection");
 static_assert(!RTOS_MT5 || RTOS_MT4, "MT5 requires retained readiness");
 static_assert(!RTOS_MT4 || (RTOS_MT3 && !RTOS_SYNC && !RTOS_TICKLESS &&

@@ -208,6 +208,16 @@ bool hardware_post(unsigned slot);
 /// Atomically acquire one token. Zero timeout tries once (ISR safe).
 /// Positive timeouts block once until a reserved grant or expiry (task-only).
 bool hardware_take(unsigned slot, Tick timeout=0);
+#if RTOS_MT62
+/// Active-bank cycles since boot, including pipeline stalls but excluding
+/// kernel and fast-vector time. Call from a resident task only.
+uint64_t hardware_task_cycles();
+/// One nonrecursive resident mutex. Contenders donate and yield until
+/// acquired. The holder must remain runnable and unlock before exiting.
+/// Recursive acquisition, nonowner release and kernel calls return false.
+bool hardware_mutex_lock();
+bool hardware_mutex_unlock();
+#endif
 #endif
 #if RTOS_MT4
 /// Wait for the next ordinary external interrupt or a timeout (1..INT32_MAX).

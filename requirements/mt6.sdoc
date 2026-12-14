@@ -57,3 +57,19 @@ Implementation in src/kernel.cpp and include/rtos_config.hpp. Verify
 via examples/mt2.cpp, RISCue MT6-004 and experiments/mt6/Benchmark.cs.
 See docs/mt2.rst for scope and limitations.
 <<<
+
+[REQUIREMENT]
+UID: NXR-MT6-005
+STATUS: Draft
+TITLE: Resident bookkeeping and latency comparison
+STATEMENT: >>>
+Inferred for trusted single-hart MT6.2. Publish identity and bounds
+before PC, retain sentinel checks, expose coherent active cycle reads
+and consume a reserved grant without scanning tasks. Support one
+nonrecursive mutex with priority inheritance and a runnable owner.
+Compare paced and busy IRQ acknowledgement distributions against RAM
+software scheduling using identical seeds and nearest ranks.
+Implementation in src/kernel.cpp, src/scheduler.hpp and ports/riscue/mt4.hpp.
+Verify via examples/mt2.cpp, RISCue MT6-005, direct_monitor.cmake and
+Benchmark.cs. See docs/mt2.rst for limitations.
+<<<

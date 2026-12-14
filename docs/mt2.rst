@@ -405,3 +405,28 @@ software scheduling. ``-DMT_BENCH_BUSY=ON`` selects two continuously
 runnable workers in the comparison firmware. The default workload
 includes timed sleeps. See the RISCue MT6 README for the command,
 measurement boundaries and simulation results.
+
+MT6.2 resident bookkeeping
+----------------------------
+
+NXR-MT6-005 is enabled by default on the paired experimental target.
+Use ``-DMT62=OFF`` to select MT6.1. No production port enables these
+CSRs. The bank descriptor identifies the running thread, enforces
+inclusive stack pointer bounds above the guard and counts active cycles.
+The kernel retains sentinel checks. ``hardware_task_cycles()`` includes
+stalled resident cycles and excludes kernel and fast interrupt cycles.
+Timed semaphore takes consume their own hardware grant once. A timeout
+returns false unless a grant actually won.
+
+``hardware_mutex_lock()`` retries with yield and priority donation.
+The one resident mutex is nonrecursive. Its holder must stay runnable
+and call ``hardware_mutex_unlock()`` before returning. Unlock may
+reschedule immediately. Recursive acquisition and nonowner release
+return false. There is no owner-death recovery or timeout for this
+experiment. Use the checked ``full_pi`` profile for a three-task example
+and ``full_stress`` for timer, interrupt and semaphore contention.
+
+The paired comparison writes exact acknowledgement histograms and
+nearest-rank percentiles from 72 simulated interrupts per profile.
+The p99 therefore equals the observed maximum. See the RISCue MT6
+README for results, hardware assumptions and coverage limits.

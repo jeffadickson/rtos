@@ -53,6 +53,34 @@ void run(void* argument) {
     // Keep a live callee-saved value across yields and timer interrupts.
     register uint32_t live asm("s4")=expected;
     mt_ready=1;
+#if defined(RTOS_MT62_PI_TEST)
+    // Owner starts at 3. The waiter raises a third task to 128 before
+    // donating 255. That third task must only run after the release.
+    static volatile unsigned phase;
+    const auto start=rtos::hardware_task_cycles();
+    if (id==0) {
+        if (!rtos::hardware_mutex_lock() || rtos::hardware_mutex_lock() ||
+            !rtos::set_priority(workers[1],255) || phase!=1) { mt_done=0xbad; return; }
+        phase=2;
+        if (!rtos::hardware_mutex_unlock() || phase!=4 ||
+            !rtos::set_priority(workers[0],2)) { mt_done=0xbad; return; }
+    } else if (id==1) {
+        if (!rtos::set_priority(workers[2],128) || rtos::hardware_mutex_unlock()) {
+            mt_done=0xbad; return;
+        }
+        phase=1;
+        if (!rtos::hardware_mutex_lock() || phase!=2 || !rtos::hardware_mutex_unlock()) {
+            mt_done=0xbad; return;
+        }
+        phase=3;
+        if (!rtos::set_priority(workers[1],2)) { mt_done=0xbad; return; }
+    } else if (id==2) {
+        if (phase!=3) { mt_done=0xbad; return; }
+        phase=4;
+        if (!rtos::set_priority(workers[2],2)) { mt_done=0xbad; return; }
+    }
+    if (!start || rtos::hardware_task_cycles()<=start) { mt_done=0xbad; return; }
+#endif
 #if defined(RTOS_MT6_STRESS)
     if (id==0) {
         if (!rtos::set_priority(workers[0],255)) { mt_done=0xbad; return; }
@@ -170,6 +198,10 @@ void run(void* argument) {
 extern "C" int main() {
     for (unsigned i=0;i<count;++i)
         if (!rtos::create(workers[i],run,reinterpret_cast<void*>(i),2,stacks[i])) return 1;
+#if defined(RTOS_MT62_PI_TEST)
+    if (!rtos::set_priority(workers[0],3) || rtos::hardware_mutex_lock() ||
+        rtos::hardware_mutex_unlock()) return 3;
+#endif
     (void)mt_fast_enabled; // Keep the same test control word in the RAM image.
 #if defined(RTOS_MT6_STRESS)
     if (rtos::hardware_take(4) || rtos::hardware_post(4) ||
