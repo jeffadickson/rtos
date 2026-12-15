@@ -16,3 +16,13 @@ rtos_vector:
     call rtos_trap
     mret
 #endif
+
+#if RTOS_MT66
+/* Hardware discards the previous bank-zero continuation. No task
+ * stack, GPR or trap record is touched on the chained path. */
+.balign 4
+.global rtos_mt66_vector
+rtos_mt66_vector:
+    csrr sp,mscratch
+    tail rtos_mt66_trap
+#endif

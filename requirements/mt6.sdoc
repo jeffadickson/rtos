@@ -115,3 +115,17 @@ Implementation in src/kernel.cpp, ports/riscue/mt4.hpp and
 include/rtos_config.hpp. Verify against MT6-008 with the paired
 collision and checked workloads described in docs/mt2.rst.
 <<<
+
+[REQUIREMENT]
+UID: NXR-MT6-009
+STATUS: Draft
+TITLE: Restart kernel selection after a chained external claim
+STATEMENT: >>>
+Inferred for MT6.6. Install the aligned kernel continuation before
+launch. Use a fresh bank-zero stack, the frozen source and the already
+validated incumbent. Reconcile readiness and the remaining rotation
+before selecting again. Standalone targets shall remain disabled.
+Implemented by src/kernel.cpp, include/rtos_config.hpp and
+ports/riscue/context_mt2.S. Verify with the paired MT6-009 busy image
+and checked workload in examples/mt2.cpp. See docs/mt2.rst.
+<<<

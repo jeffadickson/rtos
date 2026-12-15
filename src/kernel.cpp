@@ -593,6 +593,10 @@ bool register_budget_fault_hook(BudgetFaultHook hook) {
     local().deadline = now + local().period;
     arm();
 #if RTOS_MT5
+#if RTOS_MT66
+    // The one-shot vector belongs to this firmware. Install before launch.
+    asm volatile("la t0,rtos_mt66_vector\ncsrw 0x7e3,t0" ::: "t0", "memory");
+#endif
     // Capture the first absolute mtime compare and the fixed tick stride.
     asm volatile("csrw 0x7d1,%0" :: "r"(local().period) : "memory");
 #endif
@@ -1300,7 +1304,7 @@ bool user_call(rtos::Thread& t, uint32_t* frame) {
 #if RTOS_MT3
 // The vector enters on bank zero with a fresh private stack. The hardware
 // saved the interrupted bank and owns ECALL advancement. No RAM frame exists.
-template<bool CachedYield, bool External=false>
+template<bool CachedYield, bool External=false, bool Tail=false>
 [[noreturn]] static inline void mt3_trap_body(uint32_t cause) {
     // A separate ordinary MEIP entry lets the compiler fold cause decoding
     // without moving callbacks ahead of visible time or guard validation.
@@ -1329,7 +1333,13 @@ extern "C" uint32_t* rtos_trap(uint32_t* frame, uint32_t cause) {
     local().handling_interrupt = true;
     local().reschedule_pending = false;
 #endif
+#if RTOS_MT66
+    // Both chain sites already validated the current stack. No task
+    // instruction or clock publication can intervene in bank zero.
+    if (!Tail && local().current) {
+#else
     if (local().current) {
+#endif
 #if RTOS_HW_PROTECT && defined(__riscv)
         if (!frame) stop();
         // The transient assembly frame is on the trusted exception stack.
@@ -1483,6 +1493,13 @@ extern "C" uint32_t* rtos_trap(uint32_t* frame, uint32_t cause) {
         }
 #endif
         rotate = false;
+#if RTOS_MT66
+        if constexpr (Tail) {
+            unsigned deferred_rotation;
+            asm volatile("csrr %0,0x7e3" : "=r"(deferred_rotation));
+            rotate=deferred_rotation!=0;
+        }
+#endif
     } else {
         stop();
     }
@@ -1675,6 +1692,12 @@ extern "C" uint32_t* rtos_trap(uint32_t* frame, uint32_t cause) {
 #endif
 }
 
+#if RTOS_MT66
+// Bank zero keeps the frozen line and starts with a fresh kernel stack.
+extern "C" [[noreturn]] void rtos_mt66_trap() {
+    mt3_trap_body<false,true,true>(0x8000000bu);
+}
+#endif
 #if RTOS_MT3
 extern "C" [[noreturn]] void rtos_mt3_trap(uint32_t cause) {
 #if RTOS_MT5

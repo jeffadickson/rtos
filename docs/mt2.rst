@@ -511,3 +511,30 @@ Run the paired busy CTest cases ``collision_timer_late`` and
 ``collision_yield_late`` and the checked full stress profiles from
 the RISCue MT6 README. The last poll still leaves a masked interval.
 A device must hold its level through acknowledgement.
+
+MT6.6 interrupt tail-chaining
+-----------------------------
+
+NXR-MT6-009 requires matching RISCue MT6-009 RTL. Use
+``-DMT66=OFF`` to reproduce MT6.5. At boot, the experimental port
+writes the aligned address of ``rtos_mt66_vector`` to CSR 0x7e3.
+An ordinary final poll miss arms a single hardware continuation.
+A pending external level may then divert the dispatch instruction
+or an eligible MRET before a task executes. The latter path requires
+a saved enabled interrupt mask or a known parked yield continuation.
+Arbitrary masked task contexts cannot be interrupted at return.
+
+The vector reloads sp from mscratch. Its entry reuses the external
+handler with the frozen source and the stack check just completed
+in bank zero. No task has run since that check. Time publication is
+frozen in bank zero. The callback can wake waiters, so the kernel
+makes a fresh selection. A read of 0x7e3 supplies the deferred rotation
+bit. On an intercepted MRET the original selection and rank update
+have already counted, so selection resumes without another rotation.
+Dispatch counts include a consumed selection even when the target
+executes no instructions. This port requires trusted static firmware.
+
+Use the RISCue MT6 README to reproduce the paired busy and checked
+tests. The optional MT66_CHECK_BUSY image enables the software picker
+without using the synchronization-only preemption test in mt2.cpp.
+The hardware adds no edge queue. Hold a request until acknowledgement.

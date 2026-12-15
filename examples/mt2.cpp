@@ -156,7 +156,7 @@ void run(void* argument) {
     constexpr unsigned iterations=64;
 #endif
     for (unsigned i=1;i<=(id<2 ? iterations : 8u);++i) {
-#if RTOS_MT3_CHECK && !defined(RTOS_MT3_FULL)
+#if RTOS_MT3_CHECK && RTOS_SYNC && !defined(RTOS_MT3_FULL)
         // Force a priority inversion of the ready order while dispatch is
         // deferred. No other worker may run until the final unlock. Vary
         // both priority endpoints to exercise the full unsigned range.
