@@ -142,3 +142,15 @@ Implemented in ports/riscue/mt4.hpp and include/rtos_config.hpp.
 Verify with MT6-011 collision_chain_410 and the checked picker tests
 described in docs/mt2.rst.
 <<<
+
+[REQUIREMENT]
+UID: NXR-MT6-011
+STATUS: Draft
+TITLE: Demonstrate four stackless interrupt vectors
+STATEMENT: >>>
+Inferred for MT6.8. The vector68 image shall install four aligned
+32-byte slots before launch. Each shall identify its line, increment
+the mailbox once and return without calling kernel services or
+using the interrupted stack. See examples/mt2.cpp and docs/mt2.rst.
+Verify with MT6-012 vector68_fast, group68 and vector_gap tests.
+<<<

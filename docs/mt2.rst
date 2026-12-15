@@ -555,3 +555,22 @@ Run the paired busy build with CTest filter ^collision_ and repeat
 with MT66_CHECK_BUSY enabled for the reference picker. Disable MT67
 in CMake to build the earlier firmware. The cached yield path does
 not sample readiness and retains its MT6.6 dispatch checkpoint.
+
+MT6.8 stackless vector example
+------------------------------
+
+NXR-MT6-011 uses the existing dedicated fast bank for four distinct
+entry addresses. Configure the paired MT6 build with -DMT68=ON,
+build vector68 and run CTest with the expression ^(vector68_|group68_).
+The separate vector68 image writes the aligned table base to 0x7e5.
+The example places the source in t2, acknowledges through the shared
+test mailbox and executes MRET. Its assembly uses PC-relative addressing
+and private temporaries only. Each slot occupies eight RV32 instructions
+including padding. Do not depend on a task stack, gp, tp or preserved
+fast registers. No second fast handler can enter before return.
+
+The mode applies to all four held levels. Use ordinary delivery for
+semaphore posts, event waiters or any handler calling the kernel.
+The test mailbox models acknowledgement, not a physical device driver.
+Firmware must supply executable memory for the entire table. This is
+a trusted PLAIN simulation experiment only.

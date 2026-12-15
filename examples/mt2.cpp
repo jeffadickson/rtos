@@ -7,6 +7,29 @@ volatile uint32_t mt_ack,mt_ready,mt_done;
 void mt_fast();
 }
 #if RTOS_MT2_BANKS
+#if defined(RTOS_MT68_VECTOR)
+// MT6.8. Each 32-byte slot is a complete stackless handler. Keep the
+// source in t2 so simulation can distinguish four identical ACK actions.
+extern "C" void mt_vectors();
+asm(R"(
+.section .text
+.balign 128
+.global mt_vectors
+mt_vectors:
+    .option push
+    .option norelax
+    .irp line,0,1,2,3
+    li t2,\line
+    la t0,mt_ack
+    lw t1,0(t0)
+    addi t1,t1,1
+    sw t1,0(t0)
+    mret
+    nop
+    .endr
+    .option pop
+)");
+#endif
 asm(R"(
 .section .text
 .balign 4
@@ -212,7 +235,11 @@ extern "C" int main() {
     if (!rtos::register_external_irq(normal)) return 2;
 #endif
 #if RTOS_MT2_BANKS
+#if defined(RTOS_MT68_VECTOR)
+    if (mt_fast_enabled) asm volatile("csrw 0x7e5,%0" :: "r"(&mt_vectors) : "memory");
+#else
     if (mt_fast_enabled) asm volatile("csrw 0x7c5,%0" :: "r"(&mt_fast) : "memory");
+#endif
 #endif
     rtos::start(50000000,1000);
 }
