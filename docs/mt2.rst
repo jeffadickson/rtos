@@ -538,3 +538,20 @@ Use the RISCue MT6 README to reproduce the paired busy and checked
 tests. The optional MT66_CHECK_BUSY image enables the software picker
 without using the synchronization-only preemption test in mt2.cpp.
 The hardware adds no edge queue. Hold a request until acknowledgement.
+
+MT6.7 ready snapshot
+--------------------
+
+NXR-MT6-010 replaces the MT4 mask read with CSRRW at 0x7e4 in
+the paired experimental build. Bit 31 carries the same rotation
+request as dispatch. All lower bits must be zero. The destination
+register must be writable. The hardware returns the ready mask
+unless the MT6.6 continuation takes over. This point precedes the
+software readiness mirror and the hardware decision. A callback
+therefore resumes with a new mask and the original rotation.
+The ordinary 0x7ce read remains available to older firmware.
+
+Run the paired busy build with CTest filter ^collision_ and repeat
+with MT66_CHECK_BUSY enabled for the reference picker. Disable MT67
+in CMake to build the earlier firmware. The cached yield path does
+not sample readiness and retains its MT6.6 dispatch checkpoint.

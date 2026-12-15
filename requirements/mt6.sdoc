@@ -129,3 +129,16 @@ Implemented by src/kernel.cpp, include/rtos_config.hpp and
 ports/riscue/context_mt2.S. Verify with the paired MT6-009 busy image
 and checked workload in examples/mt2.cpp. See docs/mt2.rst.
 <<<
+
+[REQUIREMENT]
+UID: NXR-MT6-010
+STATUS: Draft
+TITLE: Publish the outstanding rotation when sampling readiness
+STATEMENT: >>>
+Inferred for MT6.7. The experimental kernel shall pass its rotation
+request with the ready-mask read before updating the software mirror.
+After a redirected read, reconcile readiness from a new sample.
+Implemented in ports/riscue/mt4.hpp and include/rtos_config.hpp.
+Verify with MT6-011 collision_chain_410 and the checked picker tests
+described in docs/mt2.rst.
+<<<

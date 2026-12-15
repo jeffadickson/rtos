@@ -87,7 +87,14 @@ inline Thread* mt4_dispatch(detail::Scheduler& tasks, Thread* current,
     }
     if (external) asm volatile("csrw 0x7cf,zero" ::: "memory");
     uint32_t ready;
+#if RTOS_MT67
+    // At this serialized snapshot no mirror or selection is committed yet.
+    // A redirect restarts selection with the same rotation as 0x7c8.
+    const uint32_t command=rotate ? 0x80000000u : 0u;
+    asm volatile("csrrw %0,0x7e4,%1" : "=r"(ready) : "r"(command) : "memory");
+#else
     asm volatile("csrr %0,0x7ce" : "=r"(ready) :: "memory");
+#endif
     if (ready>>tasks.count) halt();
 #if RTOS_MT3_CHECK
     uint32_t expected=0;

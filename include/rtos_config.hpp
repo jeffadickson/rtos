@@ -258,6 +258,10 @@ static_assert(!RTOS_MT65 || RTOS_MT64, "MT6.5 requires MT6.4 timer claims");
 #define RTOS_MT66 0
 #endif
 static_assert(!RTOS_MT66 || RTOS_MT65, "MT6.6 requires final poll authorization");
+#ifndef RTOS_MT67
+#define RTOS_MT67 0
+#endif
+static_assert(!RTOS_MT67 || RTOS_MT66, "MT6.7 requires the tail vector");
 static_assert(!RTOS_MT6 || RTOS_ROUND_ROBIN, "MT6 timer preemption uses rotating selection");
 static_assert(!RTOS_MT5 || RTOS_MT4, "MT5 requires retained readiness");
 static_assert(!RTOS_MT4 || (RTOS_MT3 && !RTOS_SYNC && !RTOS_TICKLESS &&

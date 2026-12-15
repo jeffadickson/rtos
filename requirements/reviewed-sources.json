@@ -62,7 +62,7 @@
   "include/rtos/detail/stack_watermark.hpp": "afc9df1ef081e26444c33672f4e52377e2077fcc0befc5c0bca86189c43748ce",
   "include/rtos/detail/wait_queue.hpp": "827a1fb2ff96774cff9bacddcc5a4f3f18e41ee561682add6cc8cd9d7401a9e7",
   "include/rtos_atomic.hpp": "fdc80cc82479a37539c6390d475c3a2f31d64dd7df083d2c9d4772b97ddc4182",
-  "include/rtos_config.hpp": "e5836bbdbaf4c75adf2274a21a10535d42a30c13542ef7a4ae78ca4b5e2f76ee",
+  "include/rtos_config.hpp": "ffb002bbca986cc29aca38fac1e955d27b799cd88f594d9986e1c189eb3ef25c",
   "include/rtos_dma.hpp": "c548a20c2d546a4a039e69a713f70e27c09be6f0064f070e96000ff3bcecd64c",
   "include/rtos_ethernet.hpp": "b439482d7ec28685fadc49741741a273a514a451f2accec71e283f2f690851ab",
   "include/rtos_ipc.hpp": "b8c4fb1308e7fbdff623798ffbbc16835853339910e7fab5a3aef30a06bdd189",
