@@ -30,6 +30,15 @@ inline bool mt64_claim_late() {
 }
 #endif
 
+#if RTOS_MT65
+// Final serialized check before selecting a bank. No blocking ECALLs.
+inline bool mt65_claim_before_select() {
+    unsigned taken;
+    asm volatile("csrrwi %0,0x7e2,1" : "=r"(taken) :: "memory");
+    return taken != 0;
+}
+#endif
+
 // Frozen at ordinary or timer-side acceptance. Only line zero owns wait_external.
 inline unsigned mt6_claim() {
     unsigned line;

@@ -250,6 +250,10 @@ static_assert(!RTOS_MT63 || RTOS_MT62, "MT6.3 requires resident bookkeeping");
 #define RTOS_MT64 0
 #endif
 static_assert(!RTOS_MT64 || RTOS_MT63, "MT6.4 requires MT6.3 trap handling");
+#ifndef RTOS_MT65
+#define RTOS_MT65 0
+#endif
+static_assert(!RTOS_MT65 || RTOS_MT64, "MT6.5 requires MT6.4 timer claims");
 static_assert(!RTOS_MT6 || RTOS_ROUND_ROBIN, "MT6 timer preemption uses rotating selection");
 static_assert(!RTOS_MT5 || RTOS_MT4, "MT5 requires retained readiness");
 static_assert(!RTOS_MT4 || (RTOS_MT3 && !RTOS_SYNC && !RTOS_TICKLESS &&

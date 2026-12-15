@@ -101,3 +101,17 @@ Implementation in include/rtos_config.hpp, src/kernel.cpp and ports/riscue/mt4.h
 Verify with RISCue MT6-007 collision regressions and the checked scheduler
 workloads documented in docs/mt2.rst.
 <<<
+
+[REQUIREMENT]
+UID: NXR-MT6-008
+STATUS: Draft
+TITLE: Reconcile a late external callback before selection
+STATEMENT: >>>
+Inferred for MT6.5. Poll after accounting only for a missed timer
+claim or an explicit fallback yield. On success call the registered
+handler once and refresh readiness before rotating. Exclude blocking
+ECALLs and preserve the external event mapping and earlier firmware.
+Implementation in src/kernel.cpp, ports/riscue/mt4.hpp and
+include/rtos_config.hpp. Verify against MT6-008 with the paired
+collision and checked workloads described in docs/mt2.rst.
+<<<

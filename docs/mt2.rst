@@ -489,3 +489,25 @@ still requires ordinary MEIP service, so the device must keep its level
 asserted until acknowledgement. A fast vector or direct timer handoff
 does not merge an external callback. This is an experimental single
 hart. See the RISCue MT6 README for collision tests and measured limits.
+
+MT6.5 final claim before dispatch
+----------------------------------
+
+NXR-MT6-008 extends NXR-MT6-007 on matching RISCue MT6-008 hardware.
+The default experimental pair now uses both windows. Set
+``-DMT65=OFF`` to reproduce MT6.4. The production defaults remain off.
+
+If the first timer poll missed, or a masked hardware yield fell back
+to ECALL, NexRT executes ``csrrwi rd,0x7e2,1`` after accounting and
+before selection. A successful poll consumes one enabled synchronized
+source, uses the existing frozen claim register and runs its callback
+in bank zero. The callback may change readiness, so even the cached
+yield path must then run full dispatch. The existing accounting boundary
+puts this late callback in the following accounting interval. It does
+not change hardware residency counters. A blocking ECALL may still
+owe a semaphore arm and cannot use this window.
+
+Run the paired busy CTest cases ``collision_timer_late`` and
+``collision_yield_late`` and the checked full stress profiles from
+the RISCue MT6 README. The last poll still leaves a masked interval.
+A device must hold its level through acknowledgement.

@@ -1350,7 +1350,7 @@ extern "C" uint32_t* rtos_trap(uint32_t* frame, uint32_t cause) {
     local().yield_requested = false;
     bool rotate = explicit_yield;
 #if RTOS_MT64
-    bool timer_irq = false;
+    bool merged_irq = false;
 #endif
 
 #if RTOS_USER_MODE
@@ -1440,8 +1440,8 @@ extern "C" uint32_t* rtos_trap(uint32_t* frame, uint32_t cause) {
         rotate = (RTOS_ROUND_ROBIN != 0);
 #if RTOS_MT64
         // Preserve timer rotation even when the callback wakes a waiter.
-        timer_irq = rtos::port::mt64_claim_late();
-        if (timer_irq) {
+        merged_irq = rtos::port::mt64_claim_late();
+        if (merged_irq) {
             const unsigned line = rtos::port::mt6_claim();
             if (line >= irq_count || !local().irq[line].handler) stop();
             local().irq[line].handler(local().irq[line].context);
@@ -1553,13 +1553,28 @@ extern "C" uint32_t* rtos_trap(uint32_t* frame, uint32_t cause) {
         if (next->state != rtos::State::ready) stop();
     }
 #elif RTOS_MT3
+#if RTOS_MT65
+    // A blocking ECALL can still have an unpublished semaphore arm.
+    // Only a fallback yield and an unclaimed timer may call out here.
+    if ((explicit_yield && cause==11) || (!merged_irq && rtos::port::is_tick(cause))) {
+        if (rtos::port::mt65_claim_before_select()) {
+            const unsigned line=rtos::port::mt6_claim();
+            if (line>=irq_count || !local().irq[line].handler) stop();
+            local().irq[line].handler(local().irq[line].context);
+            merged_irq=true;
+        }
+    }
+    // A callback can change readiness, invalidating the cached selection.
+    if (CachedYield && !merged_irq)
+#else
     if constexpr (CachedYield)
+#endif
         next = rtos::port::mt3_select(registry(),rtos::port::mt3_ready,true);
 #if RTOS_MT4
     else
         next = rtos::port::mt4_dispatch(registry(),local().current,rotate,
 #if RTOS_MT64
-                                        timer_irq ||
+                                        merged_irq ||
 #endif
                                         rtos::port::is_external_irq(cause));
 #else
