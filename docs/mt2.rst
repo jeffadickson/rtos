@@ -574,3 +574,33 @@ semaphore posts, event waiters or any handler calling the kernel.
 The test mailbox models acknowledgement, not a physical device driver.
 Firmware must supply executable memory for the entire table. This is
 a trusted PLAIN simulation experiment only.
+
+MT6.9 fast semaphore posts
+--------------------------
+
+NXR-MT6-012 is a paired simulation profile. Enable MT68 and MT69
+and build wake69, wake69_measured and full_stress69. Run CTest
+with the filter ^(wake69|full_stress69). The first two images run
+the same workload with and without the independent picker. The
+ordinary route uses hardware_post in bank zero. The fast route
+installs a 128-byte aligned table through 0x7e6. Each slot issues
+one immediate post at 0x7d6 with operand 4 plus the frozen line,
+increments the device mailbox and returns. No stack or kernel
+services are available to the fast handler. Saturation stops this
+experimental machine. It has no flow control for an unbounded burst.
+
+This mode delays held requests during kernel work. A grant to the
+winning masked sleeper resumes in sleep_for with interrupts masked.
+The existing arrival code reconciles the ready bit, stack guards
+and current thread before hardware_take consumes the reservation.
+If direct return is unsafe or the incumbent wins, the hardware
+enters bank zero with private cause 0x80000010 and a saved task PC.
+The kernel reads the one-hot grant at 0x7d7 and performs a normal
+nonrotating selection. No task ECALL instruction is skipped.
+No-waiter posts increment the counter and return to the sender.
+
+The first wake in each wake69 run tests incumbent retention. Later
+wakes target a higher-priority receiver. WAKE measures pin assertion
+through the application's observable store after hardware_take,
+including its ACK check. Compare measured and checked images separately.
+The wider stress image also checks retained tokens and task handoffs.

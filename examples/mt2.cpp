@@ -7,9 +7,9 @@ volatile uint32_t mt_ack,mt_ready,mt_done;
 void mt_fast();
 }
 #if RTOS_MT2_BANKS
-#if defined(RTOS_MT68_VECTOR)
+#if defined(RTOS_MT68_VECTOR) || RTOS_MT69
 // MT6.8. Each 32-byte slot is a complete stackless handler. Keep the
-// source in t2 so simulation can distinguish four identical ACK actions.
+// source in t2 for MT6.8. MT6.9 posts the matching channel before ACK.
 extern "C" void mt_vectors();
 asm(R"(
 .section .text
@@ -19,7 +19,15 @@ mt_vectors:
     .option push
     .option norelax
     .irp line,0,1,2,3
-    li t2,\line
+)"
+#if RTOS_MT69
+R"(    csrwi 0x7d6,4+\line
+)"
+#else
+R"(    li t2,\line
+)"
+#endif
+R"(
     la t0,mt_ack
     lw t1,0(t0)
     addi t1,t1,1
@@ -57,7 +65,16 @@ rtos::Stack<1024> stacks[count];
 #endif
 rtos::Thread workers[count];
 volatile unsigned progress[count];
-#if defined(RTOS_MT6_STRESS)
+#if RTOS_MT69 && !defined(RTOS_MT6_STRESS)
+// The same worker code runs under ordinary and fast routing. Do not
+// let the sender yield after the equal-priority control case.
+volatile uint32_t completed69;
+void normal(void* context) {
+    const unsigned line=reinterpret_cast<uintptr_t>(context);
+    if (line!=mt_ack%4 || !rtos::hardware_post(line)) mt_done=0xbad;
+    mt_ack=mt_ack+1;
+}
+#elif defined(RTOS_MT6_STRESS)
 // The bench offers four simultaneous held levels in six groups.
 // Each handler must be called once per group in rotating order.
 void normal(void* context) {
@@ -104,7 +121,23 @@ void run(void* argument) {
     }
     if (!start || rtos::hardware_task_cycles()<=start) { mt_done=0xbad; return; }
 #endif
-#if defined(RTOS_MT6_STRESS)
+#if RTOS_MT69 && !defined(RTOS_MT6_STRESS)
+    if (id==0) {
+        for (unsigned k=0;k<24;++k) {
+            if (k==1 && !rtos::set_priority(workers[0],255)) { mt_done=0xbad; return; }
+            if (!rtos::hardware_take(k%4,8) || mt_ack!=k+1) { mt_done=0xbad; return; }
+            // Observable application endpoint after the reservation is consumed.
+            mt_ready=k+2;
+            if (rtos::hardware_take(k%4)) { mt_done=0xbad; return; }
+        }
+        completed69=1;
+        if (!rtos::set_priority(workers[0],2)) { mt_done=0xbad; return; }
+    } else {
+        while (!mt_ack) asm volatile("" : "+r"(live));
+        rtos::yield();
+        while (!completed69) asm volatile("" : "+r"(live));
+    }
+#elif defined(RTOS_MT6_STRESS)
     if (id==0) {
         if (!rtos::set_priority(workers[0],255)) { mt_done=0xbad; return; }
         // The bench holds off the first four-pin group until this task
@@ -226,7 +259,7 @@ extern "C" int main() {
         rtos::hardware_mutex_unlock()) return 3;
 #endif
     (void)mt_fast_enabled; // Keep the same test control word in the RAM image.
-#if defined(RTOS_MT6_STRESS)
+#if defined(RTOS_MT6_STRESS) || RTOS_MT69
     if (rtos::hardware_take(4) || rtos::hardware_post(4) ||
         rtos::register_external_irq(4,normal,nullptr)) return 2;
     for (unsigned line=0;line<4;++line)
@@ -235,7 +268,9 @@ extern "C" int main() {
     if (!rtos::register_external_irq(normal)) return 2;
 #endif
 #if RTOS_MT2_BANKS
-#if defined(RTOS_MT68_VECTOR)
+#if RTOS_MT69
+    if (mt_fast_enabled) asm volatile("csrw 0x7e6,%0" :: "r"(&mt_vectors) : "memory");
+#elif defined(RTOS_MT68_VECTOR)
     if (mt_fast_enabled) asm volatile("csrw 0x7e5,%0" :: "r"(&mt_vectors) : "memory");
 #else
     if (mt_fast_enabled) asm volatile("csrw 0x7c5,%0" :: "r"(&mt_fast) : "memory");

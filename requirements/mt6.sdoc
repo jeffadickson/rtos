@@ -154,3 +154,16 @@ the mailbox once and return without calling kernel services or
 using the interrupted stack. See examples/mt2.cpp and docs/mt2.rst.
 Verify with MT6-012 vector68_fast, group68 and vector_gap tests.
 <<<
+
+[REQUIREMENT]
+UID: NXR-MT6-012
+STATUS: Draft
+TITLE: Consume a token posted by a stackless interrupt
+STATEMENT: >>>
+Inferred for MT6.9. A stackless handler shall post once to its
+matching channel before ACK. Resume the blocked caller with the
+reserved credit once, preserving the interrupted task. Publish a
+nonwinning grant without a second callback. See src/kernel.cpp,
+include/rtos_config.hpp, examples/mt2.cpp, MT6-013 and docs/mt2.rst.
+Verify through wake69, wake69_measured and full_stress69.
+<<<

@@ -1700,6 +1700,23 @@ extern "C" [[noreturn]] void rtos_mt66_trap() {
 #endif
 #if RTOS_MT3
 extern "C" [[noreturn]] void rtos_mt3_trap(uint32_t cause) {
+#if RTOS_MT69
+    // A fast post already reserved the token. A nonwinning waiter
+    // becomes eligible without rotating the incumbent or posting again.
+    if (cause==0x80000010u) {
+        unsigned status;
+        asm volatile("csrr %0,0x7d7" : "=r"(status) :: "memory");
+        const auto grant=status & 0x7fffffffu;
+        if (!(status>>31) || !grant || (grant & (grant-1)) ||
+            grant>>registry().count ||
+            (grant & (rtos::port::mt3_ready | rtos::port::mt4_waiting))) stop();
+        auto* waiter=registry().threads[__builtin_ctz(grant)];
+        if (waiter->state!=rtos::State::sleeping) stop();
+        waiter->state=rtos::State::ready;
+        rtos::port::mt3_ready|=grant;
+        cause=11; // Internal reschedule only. The interrupted PC is saved.
+    }
+#endif
 #if RTOS_MT5
     const auto stamp=rtos::visible_ticks();
     const auto delta=rtos::Tick(stamp-registry().now);
