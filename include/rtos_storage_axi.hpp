@@ -1,6 +1,6 @@
 #pragma once
 /** @file rtos_storage_axi.hpp
- * @brief Freestanding C++20 AXI4-Lite MMIO transport drivers for NexRT's
+ * @brief Freestanding C++20/23/26 AXI4-Lite MMIO transport drivers for NexRT's
  *        synthesizable Verilog flash controller subsystem:
  *          - rtl/nexrt_spi_flash_axi.sv   (Serial SPI NOR on CS0#, Serial SPI NAND on CS1#)
  *          - rtl/nexrt_onfi_nand_axi.sv   (Parallel ONFI x8 NAND + HW 22-bit Hamming ECC)

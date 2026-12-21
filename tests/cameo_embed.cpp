@@ -17,6 +17,7 @@
 #include <cstdio>
 #include <cstring>
 #include <string>
+#include <vector>
 
 namespace {
 
@@ -653,6 +654,347 @@ void test_dma_and_hwsched_host_services() {
     assert((hw_model.read(rtos::hw_sched::kRegStatus) & rtos::hw_sched::kStatusCurrentTidMask) == 2u);
 }
 
+struct CembBuilder {
+    struct InstrSpec {
+        cameo::embed::Op op;
+        int16_t a;
+        int16_t b;
+        int16_t c;
+    };
+    struct ConstSpec {
+        cameo::embed::ConstKind kind;
+        uint64_t payload;
+    };
+
+    std::vector<uint8_t> str_data;
+    std::vector<uint8_t> str_descs;
+    std::vector<ConstSpec> consts;
+    std::vector<InstrSpec> code;
+
+    static void put_u16(std::vector<uint8_t>& v, uint16_t x) {
+        v.push_back(static_cast<uint8_t>(x & 0xFFu));
+        v.push_back(static_cast<uint8_t>((x >> 8) & 0xFFu));
+    }
+    static void put_u32(std::vector<uint8_t>& v, uint32_t x) {
+        v.push_back(static_cast<uint8_t>(x & 0xFFu));
+        v.push_back(static_cast<uint8_t>((x >> 8) & 0xFFu));
+        v.push_back(static_cast<uint8_t>((x >> 16) & 0xFFu));
+        v.push_back(static_cast<uint8_t>((x >> 24) & 0xFFu));
+    }
+    static void put_u64(std::vector<uint8_t>& v, uint64_t x) {
+        put_u32(v, static_cast<uint32_t>(x & 0xFFFFFFFFu));
+        put_u32(v, static_cast<uint32_t>(x >> 32));
+    }
+    static void set_u32(std::vector<uint8_t>& v, size_t off, uint32_t x) {
+        v[off + 0] = static_cast<uint8_t>(x & 0xFFu);
+        v[off + 1] = static_cast<uint8_t>((x >> 8) & 0xFFu);
+        v[off + 2] = static_cast<uint8_t>((x >> 16) & 0xFFu);
+        v[off + 3] = static_cast<uint8_t>((x >> 24) & 0xFFu);
+    }
+
+    uint32_t add_str(const char* s) {
+        const size_t len = std::strlen(s);
+        const uint32_t off = static_cast<uint32_t>(str_data.size());
+        for (size_t i = 0; i < len; ++i) str_data.push_back(static_cast<uint8_t>(s[i]));
+        str_data.push_back(0u);
+        put_u32(str_descs, off);
+        put_u32(str_descs, static_cast<uint32_t>(len));
+        put_u32(str_descs, cameo::embed::fnv1a32(cameo::embed::StringView(s, len)));
+        return static_cast<uint32_t>((str_descs.size() / 12u) - 1u);
+    }
+
+    int16_t k_int(int64_t v) {
+        consts.push_back({cameo::embed::ConstKind::Int, static_cast<uint64_t>(v)});
+        return static_cast<int16_t>(consts.size() - 1u);
+    }
+
+    int16_t k_str(const char* s) {
+        consts.push_back({cameo::embed::ConstKind::String, add_str(s)});
+        return static_cast<int16_t>(consts.size() - 1u);
+    }
+
+    int16_t k_nil() {
+        consts.push_back({cameo::embed::ConstKind::Nil, 0u});
+        return static_cast<int16_t>(consts.size() - 1u);
+    }
+
+    void emit(cameo::embed::Op op, int16_t a = 0, int16_t b = 0, int16_t c = 0) {
+        code.push_back({op, a, b, c});
+    }
+
+    std::vector<uint8_t> build(uint8_t max_stack = 12u, uint16_t flags = 0u) const {
+        std::vector<uint8_t> img(80u, 0u);
+        img[0] = 'C'; img[1] = 'E'; img[2] = 'M'; img[3] = 'B';
+        img[4] = 1u; img[5] = 0u;
+        img[6] = static_cast<uint8_t>(flags & 0xFFu);
+        img[7] = static_cast<uint8_t>((flags >> 8) & 0xFFu);
+        img[16] = 1u; img[17] = 0u; // p_count = 1
+        img[18] = static_cast<uint8_t>(consts.size() & 0xFFu);
+        img[19] = static_cast<uint8_t>((consts.size() >> 8) & 0xFFu);
+        set_u32(img, 20u, static_cast<uint32_t>(code.size()));
+        const uint16_t scount = static_cast<uint16_t>(str_descs.size() / 12u);
+        img[30] = static_cast<uint8_t>(scount & 0xFFu);
+        img[31] = static_cast<uint8_t>((scount >> 8) & 0xFFu);
+        img[32] = max_stack; img[33] = 0u;
+        img[34] = 1u; img[35] = 0u; // req_frames = 1
+
+        const uint32_t p_off = static_cast<uint32_t>(img.size());
+        put_u32(img, 0u);
+        put_u32(img, static_cast<uint32_t>(code.size()));
+        put_u32(img, 0u);
+        put_u16(img, static_cast<uint16_t>(consts.size()));
+        put_u16(img, 0u);
+        put_u16(img, 0u);
+        put_u16(img, 0u);
+        img.push_back(0u); // num_params
+        img.push_back(max_stack);
+        img.push_back(0u); // flags
+        img.push_back(0u); // pad
+
+        const uint32_t c_off = static_cast<uint32_t>(img.size());
+        for (const auto& k : consts) {
+            img.push_back(static_cast<uint8_t>(k.kind));
+            for (int p = 0; p < 7; ++p) img.push_back(0u);
+            put_u64(img, k.payload);
+        }
+
+        const uint32_t i_off = static_cast<uint32_t>(img.size());
+        for (const auto& ins : code) {
+            img.push_back(static_cast<uint8_t>(ins.op));
+            img.push_back(0u);
+            put_u16(img, static_cast<uint16_t>(ins.a));
+            put_u16(img, static_cast<uint16_t>(ins.b));
+            put_u16(img, static_cast<uint16_t>(ins.c));
+        }
+
+        const uint32_t empty_off = static_cast<uint32_t>(img.size());
+        const uint32_t s_off = static_cast<uint32_t>(img.size());
+        img.insert(img.end(), str_descs.begin(), str_descs.end());
+        const uint32_t sd_off = static_cast<uint32_t>(img.size());
+        img.insert(img.end(), str_data.begin(), str_data.end());
+
+        set_u32(img, 8u, static_cast<uint32_t>(img.size()));
+        set_u32(img, 44u, p_off);
+        set_u32(img, 48u, c_off);
+        set_u32(img, 52u, i_off);
+        set_u32(img, 56u, empty_off);
+        set_u32(img, 60u, empty_off);
+        set_u32(img, 64u, empty_off);
+        set_u32(img, 68u, s_off);
+        set_u32(img, 72u, sd_off);
+        set_u32(img, 76u, static_cast<uint32_t>(str_data.size()));
+
+        const uint32_t crc = cameo::embed::crc32c(img.data() + 16u, img.size() - 16u);
+        set_u32(img, 12u, crc);
+        return img;
+    }
+};
+
+void test_ashr_math_and_string_arena() {
+    using cameo::embed::NamespaceId;
+    using cameo::embed::Op;
+    using cameo::embed::Status;
+    using cameo::embed::Value;
+
+    static DiagVm vm;
+
+    // 1. Op::AShr (positive, negative sign-extension, >=64 shift, zero shift, negative shift)
+    auto run_ashr = [&](int64_t x, int64_t n) -> int64_t {
+        CembBuilder b;
+        const int16_t kx = b.k_int(x);
+        const int16_t kn = b.k_int(n);
+        b.emit(Op::LoadK, 0, kx, 0);
+        b.emit(Op::LoadK, 1, kn, 0);
+        b.emit(Op::AShr, 2, 0, 1);
+        b.emit(Op::Return, 2, 2, 0);
+        const auto img = b.build();
+        assert(vm.load(cameo::embed::Span<const uint8_t>(img.data(), img.size())) == Status::Ok);
+        Value out[1]{};
+        const auto r = vm.run_main(1000u, out);
+        assert(r.status == Status::Ok && r.result_count == 1u && out[0].is_int());
+        return out[0].as_int();
+    };
+    assert(run_ashr(64, 2) == 16);
+    assert(run_ashr(-16, 2) == -4);
+    assert(run_ashr(-1, 3) == -1);
+    assert(run_ashr(-1, 64) == -1);
+    assert(run_ashr(-42, 0) == -42);
+    assert(run_ashr(3, -2) == 12);
+
+    // 2. math.clamp / math.gcd / math.lcm via NamespaceId::Math
+    auto run_math = [&](const char* fn, std::initializer_list<int64_t> args, Status expect_st = Status::Ok) -> int64_t {
+        CembBuilder b;
+        const int16_t kf = b.k_str(fn);
+        b.emit(Op::LoadNamespace, 0, static_cast<int16_t>(NamespaceId::Math), 0);
+        b.emit(Op::GetField, 0, 0, kf);
+        int16_t reg = 1;
+        for (int64_t a : args) {
+            const int16_t ka = b.k_int(a);
+            b.emit(Op::LoadK, reg++, ka, 0);
+        }
+        b.emit(Op::Call, 0, static_cast<int16_t>(args.size() + 1u), 2);
+        b.emit(Op::Return, 0, 2, 0);
+        const auto img = b.build();
+        assert(vm.load(cameo::embed::Span<const uint8_t>(img.data(), img.size())) == Status::Ok);
+        Value out[1]{};
+        const auto r = vm.run_main(1000u, out);
+        assert(r.status == expect_st);
+        if (expect_st != Status::Ok) return 0;
+        assert(r.result_count == 1u && out[0].is_int());
+        return out[0].as_int();
+    };
+    assert(run_math("clamp", {5, 1, 10}) == 5);
+    assert(run_math("clamp", {-3, 1, 10}) == 1);
+    assert(run_math("clamp", {99, 1, 10}) == 10);
+    (void)run_math("clamp", {5, 10, 1}, Status::TypeError);
+    assert(run_math("gcd", {48, 18}) == 6);
+    assert(run_math("gcd", {-48, 18}) == 6);
+    assert(run_math("gcd", {0, 7}) == 7);
+    assert(run_math("lcm", {12, 18}) == 36);
+    assert(run_math("lcm", {0, 5}) == 0);
+    assert(run_math("lcm", {-6, 8}) == 24);
+
+    // 3. All 24 string.* builtins (NamespaceId::String and string-method dispatch)
+    auto sv_eq = [](cameo::embed::StringView a, const char* b) -> bool {
+        const size_t blen = std::strlen(b);
+        return a.size() == blen && (blen == 0u || std::memcmp(a.data(), b, blen) == 0);
+    };
+    // Keep the loaded image alive across calls because StaticVm::load stores a zero-copy view.
+    std::vector<uint8_t> active_str_img;
+    auto call_str_ns = [&](const char* method, const char* s0, const char* s1 = nullptr,
+                           bool has_int = false, int64_t iarg = 0, bool via_method = false,
+                           int16_t nres = 1) -> std::vector<Value> {
+        CembBuilder b;
+        const int16_t km = b.k_str(method);
+        const int16_t k0 = b.k_str(s0);
+        if (via_method) {
+            b.emit(Op::LoadK, 1, k0, 0);
+            b.emit(Op::GetField, 0, 1, km);
+        } else {
+            b.emit(Op::LoadNamespace, 0, static_cast<int16_t>(NamespaceId::String), 0);
+            b.emit(Op::GetField, 0, 0, km);
+            b.emit(Op::LoadK, 1, k0, 0);
+        }
+        int16_t nargs = 1;
+        if (s1 != nullptr) {
+            const int16_t k1 = b.k_str(s1);
+            b.emit(Op::LoadK, static_cast<int16_t>(1 + nargs), k1, 0);
+            ++nargs;
+        }
+        if (has_int) {
+            const int16_t ki = b.k_int(iarg);
+            b.emit(Op::LoadK, static_cast<int16_t>(1 + nargs), ki, 0);
+            ++nargs;
+        }
+        b.emit(Op::Call, 0, static_cast<int16_t>(nargs + 1), static_cast<int16_t>(nres + 1));
+        b.emit(Op::Return, 0, static_cast<int16_t>(nres + 1), 0);
+        active_str_img = b.build();
+        assert(vm.load(cameo::embed::Span<const uint8_t>(active_str_img.data(), active_str_img.size())) == Status::Ok);
+        std::vector<Value> out(static_cast<size_t>(nres));
+        const auto r = vm.run_main(1000u, cameo::embed::Span<Value>(out.data(), out.size()));
+        assert(r.status == Status::Ok && r.result_count == static_cast<size_t>(nres));
+        return out;
+    };
+
+    assert(call_str_ns("len", "nexrt")[0].as_int() == 5);
+    assert(sv_eq(vm.get_string(call_str_ns("upper", "Abc1!")[0]), "ABC1!"));
+    assert(sv_eq(vm.get_string(call_str_ns("lower", "AbC2!", nullptr, false, 0, true)[0]), "abc2!"));
+    assert(sv_eq(vm.get_string(call_str_ns("capitalize", "hELLO wORLD")[0]), "Hello world"));
+    assert(sv_eq(vm.get_string(call_str_ns("title", "hello nex-rt 42")[0]), "Hello Nex-Rt 42"));
+    assert(sv_eq(vm.get_string(call_str_ns("trim", " \t hi \r\n")[0]), "hi"));
+    assert(sv_eq(vm.get_string(call_str_ns("trim", "xxhiyy", "xy")[0]), "hi"));
+    assert(sv_eq(vm.get_string(call_str_ns("ltrim", "  hi  ")[0]), "hi  "));
+    assert(sv_eq(vm.get_string(call_str_ns("rtrim", "  hi  ")[0]), "  hi"));
+    assert(call_str_ns("startswith", "nexrt", "nex")[0].as_bool());
+    assert(!call_str_ns("startswith", "nexrt", "rt")[0].as_bool());
+    assert(call_str_ns("endswith", "nexrt", "rt", false, 0, true)[0].as_bool());
+    assert(call_str_ns("contains", "nexrt", "xr")[0].as_bool());
+    assert(sv_eq(vm.get_string(call_str_ns("removeprefix", "pre_val", "pre_")[0]), "val"));
+    assert(sv_eq(vm.get_string(call_str_ns("removesuffix", "val.elf", ".elf")[0]), "val"));
+    assert(call_str_ns("count", "banana", "na")[0].as_int() == 2);
+    assert(call_str_ns("count", "abc", "")[0].as_int() == 4);
+    assert(call_str_ns("indexOf", "ababa", "ba", true, 2)[0].as_int() == 3);
+    assert(call_str_ns("indexOf", "ababa", "ba", true, -3)[0].as_int() == 3);
+    assert(call_str_ns("indexOf", "ababa", "zz")[0].as_int() == -1);
+    // Regression test: int64 start >= 2^32 must NOT truncate to 0 on 32-bit targets!
+    assert(call_str_ns("indexOf", "ababa", "ab", true, 0x100000000LL)[0].as_int() == -1);
+    assert(call_str_ns("lastIndexOf", "ababa", "ba")[0].as_int() == 3);
+    assert(call_str_ns("isalpha", "AbZ")[0].as_bool());
+    assert(!call_str_ns("isalpha", "Ab1")[0].as_bool());
+    assert(call_str_ns("isdigit", "0129")[0].as_bool());
+    assert(call_str_ns("isalnum", "Ab09")[0].as_bool());
+    assert(call_str_ns("isspace", " \t\n")[0].as_bool());
+    assert(call_str_ns("islower", "abc1")[0].as_bool());
+    assert(!call_str_ns("islower", "123")[0].as_bool());
+    assert(call_str_ns("isupper", "ABC1")[0].as_bool());
+    assert(!call_str_ns("isupper", "AbC")[0].as_bool());
+    {
+        const auto parts = call_str_ns("partition", "a:b:c", ":", false, 0, false, 3);
+        assert(sv_eq(vm.get_string(parts[0]), "a"));
+        assert(sv_eq(vm.get_string(parts[1]), ":"));
+        assert(sv_eq(vm.get_string(parts[2]), "b:c"));
+        const auto rparts = call_str_ns("rpartition", "a:b:c", ":", false, 0, false, 3);
+        assert(sv_eq(vm.get_string(rparts[0]), "a:b"));
+        assert(sv_eq(vm.get_string(rparts[1]), ":"));
+        assert(sv_eq(vm.get_string(rparts[2]), "c"));
+    }
+
+    // 4. Direct str_arena_ chaining (lower -> upper on dynamic string) + PoolWatermark reclamation + exhaustion
+    {
+        CembBuilder b;
+        const int16_t k_upper = b.k_str("upper");
+        const int16_t k_lower = b.k_str("lower");
+        const int16_t k_src = b.k_str("MixedCase");
+        b.emit(Op::LoadNamespace, 0, static_cast<int16_t>(NamespaceId::String), 0);
+        b.emit(Op::GetField, 1, 0, k_lower);
+        b.emit(Op::LoadK, 2, k_src, 0);
+        b.emit(Op::Call, 1, 2, 2); // R1 = "mixedcase" (dynamic)
+        b.emit(Op::GetField, 2, 0, k_upper);
+        b.emit(Op::Move, 3, 1, 0);
+        b.emit(Op::Call, 2, 2, 2); // R2 = "MIXEDCASE" (dynamic from dynamic)
+        b.emit(Op::Return, 2, 2, 0);
+        const auto img = b.build();
+        assert(vm.load(cameo::embed::Span<const uint8_t>(img.data(), img.size())) == Status::Ok);
+
+        // Reclaim dynamic strings 100 times (> MaxDynStrings=64) via PoolWatermark.
+        const auto base_mark = vm.mark_pools();
+        for (int iter = 0; iter < 100; ++iter) {
+            Value out[1]{};
+            const auto r = vm.run_main(1000u, out);
+            assert(r.status == Status::Ok);
+            assert(sv_eq(vm.get_string(out[0]), "MIXEDCASE"));
+            vm.reset_pools_to(base_mark);
+            const auto after = vm.mark_pools();
+            assert(after.dyn_strs_used == base_mark.dyn_strs_used);
+            assert(after.str_arena_used == base_mark.str_arena_used);
+        }
+
+        // Without string watermark reset, exceeding MaxDynStrings (64) must fail closed with StringPoolExhausted.
+        bool saw_exhausted = false;
+        auto keep_str_mark = base_mark;
+        for (int iter = 0; iter < 40; ++iter) {
+            Value out[1]{};
+            const auto r = vm.run_main(1000u, out);
+            if (r.status == Status::StringPoolExhausted) {
+                saw_exhausted = true;
+                break;
+            }
+            assert(r.status == Status::Ok);
+            const auto cur = vm.mark_pools();
+            keep_str_mark.dyn_strs_used = cur.dyn_strs_used;
+            keep_str_mark.str_arena_used = cur.str_arena_used;
+            vm.reset_pools_to(keep_str_mark);
+        }
+        assert(saw_exhausted);
+
+        // Direct StaticVm::load() must reject a 1-bit CRC-32C tamper with ChecksumMismatch.
+        auto corrupt_img = img;
+        corrupt_img[12u] ^= 0x01u;
+        assert(vm.load(cameo::embed::Span<const uint8_t>(corrupt_img.data(), corrupt_img.size())) ==
+               Status::ChecksumMismatch);
+    }
+}
+
 } // namespace
 
 int main() {
@@ -662,6 +1004,7 @@ int main() {
     test_package_receiver_and_vm_edge_cases();
     test_flash_slot_persistence_watchpoints_and_stepping();
     test_dma_and_hwsched_host_services();
+    test_ashr_math_and_string_arena();
     std::printf("cameo_embed NexRT integration tests passed (image=%zu bytes, crc=0x%08X)\n",
                 Req::image_bytes, Req::crc32c);
     return 0;

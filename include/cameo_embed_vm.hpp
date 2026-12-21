@@ -1,6 +1,6 @@
 #pragma once
 /** @file cameo_embed_vm.hpp
- * @brief Freestanding, zero-heap, zero-exceptions, zero-RTTI C++20 static VM for Cameo.Embed.
+ * @brief Freestanding, zero-heap, zero-exceptions, zero-RTTI C++20/23/26 static VM for Cameo.Embed.
  *
  * Designed for boot-static hard-real-time execution and live hardware debugging on NexRT
  * (jeffadickson/rtos) and bare-metal RV32IM / ARM Cortex-M3 targets:
@@ -1146,7 +1146,7 @@ public:
     }
 };
 
-/** @brief Fixed-capacity, zero-heap C++20 static VM for Cameo.Embed bytecode images. */
+/** @brief Fixed-capacity, zero-heap C++20/23/26 static VM for Cameo.Embed bytecode images. */
 template<
     size_t StackSlots = 256,
     size_t MaxFrames = 32,
@@ -2069,7 +2069,7 @@ private:
 
     [[nodiscard]] bool alloc_dyn_string(const char* data, size_t len, Value& out) noexcept {
         if (dyn_strs_used_ >= MaxDynStrings) return false;
-        if (len + 1u > MaxStringArenaBytes - str_arena_used_) return false;
+        if (len >= MaxStringArenaBytes - str_arena_used_) return false;
         const uint16_t off = str_arena_used_;
         for (size_t i = 0; i < len; ++i) str_arena_[off + i] = data[i];
         str_arena_[off + len] = '\0';
@@ -2139,7 +2139,7 @@ private:
                     if (!valid_reg(i.a) || i.b < 0 || i.b >= static_cast<int32_t>(MaxHostFunctions)) return Status::InvalidBytecode;
                     break;
                 case Op::LoadNamespace:
-                    if (!valid_reg(i.a) || i.b < 0 || i.b > 4) return Status::InvalidBytecode;
+                    if (!valid_reg(i.a) || i.b < 0 || i.b > static_cast<int32_t>(NamespaceId::MemView)) return Status::InvalidBytecode;
                     break;
                 case Op::LoadBuiltin:
                     if (!valid_reg(i.a) || i.b < 0) return Status::InvalidBytecode;
@@ -3693,25 +3693,29 @@ private:
                 if (nargs < 1 || !args[0].is_string()) return Status::TypeError;
                 const StringView sv = string_view_of(args[0].as_string_id());
                 if (sv.size() == 0u) { emit1(args[0]); return Status::Ok; }
-                char buf[MaxStringArenaBytes];
-                if (sv.size() >= MaxStringArenaBytes) return Status::StringPoolExhausted;
+                if (dyn_strs_used_ >= MaxDynStrings) return Status::StringPoolExhausted;
+                if (sv.size() >= MaxStringArenaBytes - str_arena_used_) return Status::StringPoolExhausted;
+                const uint16_t off = str_arena_used_;
+                char* dst = str_arena_ + off;
                 auto is_alpha = [](char c) noexcept { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'); };
                 auto to_up = [](char c) noexcept { return (c >= 'a' && c <= 'z') ? static_cast<char>(c - 32) : c; };
                 auto to_lo = [](char c) noexcept { return (c >= 'A' && c <= 'Z') ? static_cast<char>(c + 32) : c; };
                 bool prev_cased = false;
                 for (size_t i = 0; i < sv.size(); ++i) {
                     const char ch = sv[i];
-                    if (fn == BuiltinId::StrUpper) buf[i] = to_up(ch);
-                    else if (fn == BuiltinId::StrLower) buf[i] = to_lo(ch);
-                    else if (fn == BuiltinId::StrCapitalize) buf[i] = (i == 0u) ? to_up(ch) : to_lo(ch);
+                    if (fn == BuiltinId::StrUpper) dst[i] = to_up(ch);
+                    else if (fn == BuiltinId::StrLower) dst[i] = to_lo(ch);
+                    else if (fn == BuiltinId::StrCapitalize) dst[i] = (i == 0u) ? to_up(ch) : to_lo(ch);
                     else {
-                        if (is_alpha(ch)) { buf[i] = prev_cased ? to_lo(ch) : to_up(ch); prev_cased = true; }
-                        else { buf[i] = ch; prev_cased = false; }
+                        if (is_alpha(ch)) { dst[i] = prev_cased ? to_lo(ch) : to_up(ch); prev_cased = true; }
+                        else { dst[i] = ch; prev_cased = false; }
                     }
                 }
-                Value res = Value::nil();
-                if (!alloc_dyn_string(buf, sv.size(), res)) return Status::StringPoolExhausted;
-                emit1(res);
+                dst[sv.size()] = '\0';
+                const uint16_t idx = dyn_strs_used_++;
+                str_arena_used_ = static_cast<uint16_t>(off + sv.size() + 1u);
+                dyn_strs_[idx] = {off, static_cast<uint16_t>(sv.size()), fnv1a32(StringView(dst, sv.size()))};
+                emit1(Value::from_string_id(kDynStringBit | static_cast<uint32_t>(idx)));
                 return Status::Ok;
             }
             case BuiltinId::StrTrim:
@@ -3797,7 +3801,7 @@ private:
                 if (fn == BuiltinId::StrIndexOf) {
                     int64_t start = (nargs >= 3 && args[2].is_int()) ? args[2].as_int() : 0;
                     if (start < 0) { start += static_cast<int64_t>(s.size()); if (start < 0) start = 0; }
-                    if (static_cast<size_t>(start) > s.size() || sub.size() > s.size()) { emit1(Value::from_int(-1)); return Status::Ok; }
+                    if (static_cast<uint64_t>(start) > static_cast<uint64_t>(s.size()) || sub.size() > s.size()) { emit1(Value::from_int(-1)); return Status::Ok; }
                     for (size_t p = static_cast<size_t>(start); p + sub.size() <= s.size(); ++p) {
                         if (detail::eq_sv(StringView(s.data() + p, sub.size()), sub)) { emit1(Value::from_int(static_cast<int64_t>(p))); return Status::Ok; }
                     }

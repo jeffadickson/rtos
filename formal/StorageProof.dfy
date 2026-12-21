@@ -258,4 +258,112 @@ module NexRTStorageProof {
     nextAlloc := AllocateLowestWearFree(updated);
   }
 
+  // ===========================================================================
+  // Multi-block GC Tombstone Retention Model (matching JournalFs::tombstone_needed)
+  // ===========================================================================
+
+  datatype BlockRec =
+    | RecWrite(fileId: nat, payload: int, seqNum: nat)
+    | RecDelete(fileId: nat, seqNum: nat)
+
+  predicate HasRecordBefore(recs: seq<BlockRec>, delSeq: nat)
+  {
+    exists j :: 0 <= j < |recs| && recs[j].seqNum < delSeq
+  }
+
+  // Mirrors JournalFs::tombstone_needed(file_id, excluding_blk): true iff any
+  // other block still contains a committed record older than delSeq.
+  predicate TombstoneNeeded(blocks: seq<seq<BlockRec>>, victim: nat, delSeq: nat)
+  {
+    exists b :: 0 <= b < |blocks| && b != victim && HasRecordBefore(blocks[b], delSeq)
+  }
+
+  predicate HasWriteFor(recs: seq<BlockRec>, fid: nat)
+  {
+    exists j :: 0 <= j < |recs| && recs[j].RecWrite? && recs[j].fileId == fid
+  }
+
+  predicate HasDominatingDelete(blocks: seq<seq<BlockRec>>, fid: nat, wSeq: nat)
+  {
+    exists b, j :: 0 <= b < |blocks| && 0 <= j < |blocks[b]| &&
+                   blocks[b][j].RecDelete? &&
+                   blocks[b][j].fileId == fid &&
+                   blocks[b][j].seqNum > wSeq
+  }
+
+  // Theorem 7: Relocating a deletion tombstone (newSeq >= delSeq) to a healthy
+  // block dst != victim before erasing victim ensures every surviving obsolete
+  // RecWrite for fid in any remaining block is strictly dominated by the
+  // relocated RecDelete (wSeq < newSeq), so cold mount cannot resurrect fid.
+  lemma TombstoneRelocationPreventsZombie(
+    blocks: seq<seq<BlockRec>>,
+    victim: nat,
+    dst: nat,
+    fid: nat,
+    delSeq: nat,
+    newSeq: nat
+  )
+    requires victim < |blocks| && dst < |blocks| && dst != victim
+    requires newSeq >= delSeq
+    requires forall b, j :: (0 <= b < |blocks| && 0 <= j < |blocks[b]| &&
+                             blocks[b][j].RecWrite? && blocks[b][j].fileId == fid) ==>
+                            blocks[b][j].seqNum < delSeq
+    ensures var withReloc: seq<seq<BlockRec>> := blocks[dst := blocks[dst] + [RecDelete(fid, newSeq)]];
+            var afterErase: seq<seq<BlockRec>> := withReloc[victim := []];
+            forall b, j :: (0 <= b < |afterErase| && 0 <= j < |afterErase[b]| &&
+                            afterErase[b][j].RecWrite? && afterErase[b][j].fileId == fid) ==>
+                           HasDominatingDelete(afterErase, fid, afterErase[b][j].seqNum)
+  {
+    var withReloc: seq<seq<BlockRec>> := blocks[dst := blocks[dst] + [RecDelete(fid, newSeq)]];
+    var afterErase: seq<seq<BlockRec>> := withReloc[victim := []];
+    var relocIdx: nat := |blocks[dst]|;
+    assert relocIdx < |afterErase[dst]|;
+    assert afterErase[dst][relocIdx] == RecDelete(fid, newSeq);
+    forall b, j | 0 <= b < |afterErase| && 0 <= j < |afterErase[b]| &&
+                  afterErase[b][j].RecWrite? && afterErase[b][j].fileId == fid
+      ensures HasDominatingDelete(afterErase, fid, afterErase[b][j].seqNum)
+    {
+      if b == dst {
+        assert j < relocIdx;
+        assert afterErase[b][j] == blocks[dst][j];
+      } else {
+        assert afterErase[b][j] == blocks[b][j];
+      }
+      assert afterErase[b][j].seqNum < delSeq <= newSeq;
+      assert afterErase[dst][relocIdx].RecDelete? &&
+             afterErase[dst][relocIdx].fileId == fid &&
+             afterErase[dst][relocIdx].seqNum > afterErase[b][j].seqNum;
+    }
+  }
+
+  // Theorem 8: When !TombstoneNeeded(blocks, victim, delSeq) (no other block holds
+  // a record older than delSeq) and every RecWrite for fid precedes delSeq,
+  // erasing victim without relocating the tombstone leaves zero RecWrite records
+  // for fid across all remaining blocks.
+  lemma TombstoneRetirementSafeWhenNoOlderBlock(
+    blocks: seq<seq<BlockRec>>,
+    victim: nat,
+    fid: nat,
+    delSeq: nat
+  )
+    requires victim < |blocks|
+    requires !TombstoneNeeded(blocks, victim, delSeq)
+    requires forall b, j :: (0 <= b < |blocks| && 0 <= j < |blocks[b]| &&
+                             blocks[b][j].RecWrite? && blocks[b][j].fileId == fid) ==>
+                            blocks[b][j].seqNum < delSeq
+    ensures var afterErase: seq<seq<BlockRec>> := blocks[victim := []];
+            forall b :: 0 <= b < |afterErase| ==> !HasWriteFor(afterErase[b], fid)
+  {
+    var afterErase: seq<seq<BlockRec>> := blocks[victim := []];
+    forall b | 0 <= b < |afterErase|
+      ensures !HasWriteFor(afterErase[b], fid)
+    {
+      if b != victim {
+        assert !HasRecordBefore(blocks[b], delSeq);
+        assert forall j :: 0 <= j < |afterErase[b]| ==>
+          !(afterErase[b][j].RecWrite? && afterErase[b][j].fileId == fid);
+      }
+    }
+  }
+
 }

@@ -1,6 +1,6 @@
 #pragma once
 /** @file cameo_embed_nexrt.hpp
- * @brief Zero-heap C++20 adapter binding cameo::embed::StaticVm to NexRT (jeffadickson/rtos).
+ * @brief Zero-heap C++20/23/26 adapter binding cameo::embed::StaticVm to NexRT (jeffadickson/rtos).
  *
  * Requires the NexRT include directory (jeffadickson/rtos/include) on the compiler include path.
  * Obeys every NexRT static firmware contract:
@@ -856,8 +856,8 @@ class PeriodicScriptTask {
 
 public:
     constexpr PeriodicScriptTask() noexcept = default;
-    PeriodicScriptTask(const PeriodicScriptTask&) = delete;
-    PeriodicScriptTask& operator=(const PeriodicScriptTask&) = delete;
+    PeriodicScriptTask(const PeriodicScriptTask&) RTOS_DELETE("PeriodicScriptTask owns static VM and Task storage");
+    PeriodicScriptTask& operator=(const PeriodicScriptTask&) RTOS_DELETE("PeriodicScriptTask owns static VM and Task storage");
 
     [[nodiscard]] Vm& vm() noexcept { return vm_; }
     [[nodiscard]] const Vm& vm() const noexcept { return vm_; }

@@ -22,8 +22,10 @@ struct StreamInfo {
 // Trigger controls wakeups only. Nonblocking reads may still drain partial data.
 template<size_t Capacity, size_t Trigger = 1>
 class StreamBuffer {
-    static_assert(Trigger >= 1 && Trigger <= Capacity);
-    static_assert(Capacity >= 8 && Capacity <= 65536, "StreamBuffer capacity must be 8..65536 bytes");
+    static_assert(Trigger >= size_t{1} && Trigger <= Capacity,
+                  RTOS_DIAGNOSTIC(cpp26::format_range_error("StreamBuffer::Trigger", Trigger, size_t{1}, Capacity)));
+    static_assert(Capacity >= size_t{8} && Capacity <= size_t{65536},
+                  RTOS_DIAGNOSTIC(cpp26::format_range_error("StreamBuffer::Capacity", Capacity, size_t{8}, size_t{65536})));
     uint8_t data_[Capacity]{};
     size_t head_{};
     size_t used_{};
@@ -41,7 +43,7 @@ class StreamBuffer {
         }
         used_ += n;
         if (used_ > high_water_) high_water_ = used_;
-        if (n < len && drops_ != UINT32_MAX) ++drops_;
+        if (n < len) cpp26::sat_inc(drops_);
         if (n > 0) {
             while (used_ >= Trigger) {
                 auto* t = readers_.best();
@@ -67,8 +69,8 @@ class StreamBuffer {
 
 public:
     constexpr StreamBuffer() = default;
-    StreamBuffer(const StreamBuffer&) = delete;
-    StreamBuffer& operator=(const StreamBuffer&) = delete;
+    StreamBuffer(const StreamBuffer&) RTOS_DELETE("StreamBuffer owns static ring and WaitQueue storage");
+    StreamBuffer& operator=(const StreamBuffer&) RTOS_DELETE("StreamBuffer owns static ring and WaitQueue storage");
 
     /** @brief Copy up to len bytes into the stream from thread context; wakes waiting reader. */
     Result send(const void* bytes, size_t len, size_t& written) {
@@ -131,7 +133,8 @@ public:
  */
 template<size_t Capacity>
 class MessageBuffer {
-    static_assert(Capacity >= 16 && Capacity <= 65536, "MessageBuffer capacity must be 16..65536 bytes");
+    static_assert(Capacity >= size_t{16} && Capacity <= size_t{65536},
+                  RTOS_DIAGNOSTIC(cpp26::format_range_error("MessageBuffer::Capacity", Capacity, size_t{16}, size_t{65536})));
     uint8_t data_[Capacity]{};
     size_t head_{};
     size_t used_{};
@@ -156,7 +159,7 @@ class MessageBuffer {
     Result send_locked(const uint8_t* payload, size_t length, detail::Critical& lock) {
         if (length > 65535u || length + 2u > Capacity) return Result::invalid;
         if (Capacity - used_ < length + 2u) {
-            if (drops_ != UINT32_MAX) ++drops_;
+            cpp26::sat_inc(drops_);
             return Result::full;
         }
         push_byte(static_cast<uint8_t>(length & 0xFFu));
@@ -187,8 +190,8 @@ class MessageBuffer {
 
 public:
     constexpr MessageBuffer() = default;
-    MessageBuffer(const MessageBuffer&) = delete;
-    MessageBuffer& operator=(const MessageBuffer&) = delete;
+    MessageBuffer(const MessageBuffer&) RTOS_DELETE("MessageBuffer owns static ring and WaitQueue storage");
+    MessageBuffer& operator=(const MessageBuffer&) RTOS_DELETE("MessageBuffer owns static ring and WaitQueue storage");
 
     Result send(const void* payload, size_t length) {
         if (!payload && length) return Result::invalid;

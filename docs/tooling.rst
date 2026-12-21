@@ -131,3 +131,13 @@ fresh build directory when changing host toolchain or runtime environment.
 
 See Microsoft's `Native AOT prerequisites <https://learn.microsoft.com/en-us/dotnet/core/deploying/native-aot/>`_
 and `JSON source generation <https://learn.microsoft.com/en-us/dotnet/standard/serialization/system-text-json/source-generation>`_.
+
+Mutation Testing (``NexRT.Mutate``)
+-----------------------------------
+
+``tools/NexRT.Mutate`` is a deterministic Native AOT C# mutation-testing engine
+included in ``native_tools``. It supports ``self-test``, ``check <repo>``
+(verifying unique target anchors via the ``mutate_anchors`` CTest), and
+``run <repo> <build-dir> --suite all --timeout-sec 15`` across the ``services2``,
+``lifecycle``, ``storage``, ``services``, ``elf``, ``script``, ``monitor``,
+``rtl``, ``kernel``, ``cameo``, and ``hw_sched_rtl`` suites (50 curated mutants).

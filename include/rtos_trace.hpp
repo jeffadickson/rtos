@@ -9,6 +9,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include "rtos_cpp26.hpp"
 
 namespace rtos::trace {
 
@@ -57,7 +58,9 @@ constexpr uint32_t dump_version = 1u;
 /// Power-of-two overwriting flight recorder ring buffer.
 template <size_t Capacity>
 struct TraceRing {
-    static_assert(Capacity >= 8 && (Capacity & (Capacity - 1u)) == 0,
+    static_assert(Capacity >= size_t{8},
+                  RTOS_DIAGNOSTIC(cpp26::format_range_error("TraceRing::Capacity", Capacity, size_t{8}, SIZE_MAX)));
+    static_assert((Capacity & (Capacity - size_t{1})) == size_t{0},
                   "TraceRing Capacity must be a power of two >= 8");
 
     Event entries[Capacity]{};

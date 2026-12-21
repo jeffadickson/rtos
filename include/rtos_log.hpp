@@ -22,7 +22,8 @@ using LogWriter=int (*)(void*,const char*,size_t);
  * subset, scan limits, pointer lifetime and transport-error replay contract.
  */
 template<size_t Slots=8,size_t MessageBytes=64> class Logger {
-    static_assert(MessageBytes>0&&MessageBytes<=UINT16_MAX);
+    static_assert(MessageBytes > size_t{0} && MessageBytes <= UINT16_MAX,
+                  RTOS_DIAGNOSTIC(cpp26::format_range_error("Logger::MessageBytes", MessageBytes, size_t{1}, UINT16_MAX)));
     struct Record {uint16_t length;char text[MessageBytes];};
     Queue<Record,Slots> queue_;
     Mutex drain_mutex_;

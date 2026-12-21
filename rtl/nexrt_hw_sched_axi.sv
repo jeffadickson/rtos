@@ -59,7 +59,7 @@ module nexrt_hw_sched_axi #(
 
     assign s_axi_awready = rst_n && !have_aw && !s_axi_bvalid;
     assign s_axi_wready  = rst_n && !have_w  && !s_axi_bvalid;
-    assign s_axi_arready = rst_n && !s_axi_rvalid;
+    assign s_axi_arready = rst_n && !s_axi_rvalid && !do_write;
 
     wire do_write  = have_aw && have_w && !s_axi_bvalid;
     wire do_read   = s_axi_arvalid && s_axi_arready;

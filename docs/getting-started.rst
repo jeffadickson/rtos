@@ -4,9 +4,11 @@ Building and first application
 Prerequisites
 -------------
 
-Use CMake 3.22 or newer, Ninja, the .NET 10 SDK, and a native C++20 compiler for
-host tests. Firmware requires a RISC-V bare-metal GNU toolchain with RV32
-ILP32 multilib support. The firmware requires no C++ standard library.
+Use CMake 3.22 or newer, Ninja, the .NET 10 SDK, and a C++20 or newer compiler
+(Clang 20+ or GCC 14+ for C++26 features; ``-DRTOS_CXX_STANDARD=20|23|26|AUTO``)
+for host tests. Bare-metal RV32IM and ARM Cortex-M3 firmware builds use Clang 20
++ ``lld-20`` (or RISC-V/ARM GNU toolchains with ILP32/Thumb multilib support).
+The firmware requires no C++ standard library.
 Sphinx 8.2.3 requires Python 3.11 or newer.
 
 Host validation

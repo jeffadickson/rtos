@@ -111,7 +111,7 @@ include(cmake/static-analysis.cmake)
 include(cmake/configure-tool.cmake)
 
 if(RTOS_NATIVE_TOOLS)
-  add_custom_target(native_tools DEPENDS rtos_tools evidence_tool handoff_tool flagship_tool script_tool requirements_tool configure_tool)
+  add_custom_target(native_tools DEPENDS rtos_tools evidence_tool handoff_tool flagship_tool script_tool mutate_tool requirements_tool configure_tool)
 endif()
 
 nexrt_add_host_tool(workbench_tool NexRT.Workbench tools/NexRT.Workbench/NexRT.Workbench.csproj)

@@ -212,7 +212,7 @@ void fuzz_cameo_embed(uint64_t seed, uint32_t iters) {
     uint32_t loaded_count = 0;
     for (uint32_t i = 0; i < iters; ++i) {
         std::vector<uint8_t> img = base_img;
-        const uint32_t mut_kind = rng.range(4u);
+        const uint32_t mut_kind = rng.range(5u);
         if (mut_kind == 0u) {
             // Mutate bytecode / section table bytes while keeping header length & recomputing CRC-32C!
             const uint32_t flips = 1u + rng.range(16u);
@@ -237,6 +237,160 @@ void fuzz_cameo_embed(uint64_t seed, uint32_t iters) {
                 img[10] = static_cast<uint8_t>((sz >> 16) & 0xFFu);
                 img[11] = static_cast<uint8_t>((sz >> 24) & 0xFFu);
             }
+        } else if (mut_kind == 4u) {
+            // Synthesize valid CRC-32C CEMB v1 program exercising Op::AShr, math.clamp/gcd/lcm, and string.* arena
+            auto put_u16 = [](std::vector<uint8_t>& v, uint16_t x) {
+                v.push_back(static_cast<uint8_t>(x & 0xFFu));
+                v.push_back(static_cast<uint8_t>((x >> 8) & 0xFFu));
+            };
+            auto put_i16 = [&](std::vector<uint8_t>& v, int16_t x) {
+                put_u16(v, static_cast<uint16_t>(x));
+            };
+            auto put_u32 = [](std::vector<uint8_t>& v, uint32_t x) {
+                v.push_back(static_cast<uint8_t>(x & 0xFFu));
+                v.push_back(static_cast<uint8_t>((x >> 8) & 0xFFu));
+                v.push_back(static_cast<uint8_t>((x >> 16) & 0xFFu));
+                v.push_back(static_cast<uint8_t>((x >> 24) & 0xFFu));
+            };
+            auto put_u64 = [&](std::vector<uint8_t>& v, uint64_t x) {
+                put_u32(v, static_cast<uint32_t>(x & 0xFFFFFFFFu));
+                put_u32(v, static_cast<uint32_t>(x >> 32));
+            };
+            auto set_u32 = [](std::vector<uint8_t>& v, size_t off, uint32_t x) {
+                v[off + 0] = static_cast<uint8_t>(x & 0xFFu);
+                v[off + 1] = static_cast<uint8_t>((x >> 8) & 0xFFu);
+                v[off + 2] = static_cast<uint8_t>((x >> 16) & 0xFFu);
+                v[off + 3] = static_cast<uint8_t>((x >> 24) & 0xFFu);
+            };
+            auto emit_instr = [&](std::vector<uint8_t>& code, cameo::embed::Op op, int16_t a, int16_t b, int16_t c) {
+                code.push_back(static_cast<uint8_t>(op));
+                code.push_back(0u);
+                put_i16(code, a);
+                put_i16(code, b);
+                put_i16(code, c);
+            };
+
+            const uint32_t slen = rng.range(40u);
+            std::string s1(slen, 'a');
+            for (char& ch : s1) ch = static_cast<char>(0x20u + rng.range(95u));
+            std::string s2(rng.range(6u), 'a');
+            for (char& ch : s2) ch = static_cast<char>(0x20u + rng.range(95u));
+
+            std::vector<uint8_t> str_data;
+            std::vector<uint8_t> str_descs;
+            auto add_str = [&](const std::string& st) -> uint32_t {
+                const uint32_t off = static_cast<uint32_t>(str_data.size());
+                const uint32_t len = static_cast<uint32_t>(st.size());
+                for (char ch : st) str_data.push_back(static_cast<uint8_t>(ch));
+                str_data.push_back(0u);
+                put_u32(str_descs, off);
+                put_u32(str_descs, len);
+                put_u32(str_descs, cameo::embed::fnv1a32(cameo::embed::StringView(st.data(), st.size())));
+                return static_cast<uint32_t>((str_descs.size() / 12u) - 1u);
+            };
+            const uint32_t sid1 = add_str(s1);
+            const uint32_t sid2 = add_str(s2);
+
+            std::vector<uint8_t> consts;
+            auto add_k_int = [&](int64_t val) {
+                consts.push_back(static_cast<uint8_t>(cameo::embed::ConstKind::Int));
+                for (int pad = 0; pad < 7; ++pad) consts.push_back(0u);
+                put_u64(consts, static_cast<uint64_t>(val));
+            };
+            auto add_k_str = [&](uint32_t sid) {
+                consts.push_back(static_cast<uint8_t>(cameo::embed::ConstKind::String));
+                for (int pad = 0; pad < 7; ++pad) consts.push_back(0u);
+                put_u64(consts, sid);
+            };
+            const int64_t iv0 = static_cast<int64_t>(rng.next32()) - 0x80000000LL;
+            const int64_t iv1 = static_cast<int64_t>(rng.range(140u)) - 70;
+            const int64_t iv2 = static_cast<int64_t>(rng.next32()) - 0x80000000LL;
+            add_k_int(iv0);  // K0
+            add_k_int(iv1);  // K1
+            add_k_int(iv2);  // K2
+            add_k_str(sid1); // K3
+            add_k_str(sid2); // K4
+
+            std::vector<uint8_t> code;
+            uint32_t icount = 0;
+            auto push_op = [&](cameo::embed::Op op, int16_t a, int16_t b, int16_t c) {
+                emit_instr(code, op, a, b, c);
+                ++icount;
+            };
+            // Always exercise Op::AShr with randomized operands
+            push_op(cameo::embed::Op::LoadK, 0, 0, 0);
+            push_op(cameo::embed::Op::LoadK, 1, 1, 0);
+            push_op(cameo::embed::Op::AShr, 2, 0, 1);
+
+            const uint32_t op_sel = rng.range(28u);
+            if (op_sel < 3u) {
+                const uint16_t bids[3]{
+                    static_cast<uint16_t>(cameo::embed::BuiltinId::Clamp),
+                    static_cast<uint16_t>(cameo::embed::BuiltinId::Gcd),
+                    static_cast<uint16_t>(cameo::embed::BuiltinId::Lcm),
+                };
+                push_op(cameo::embed::Op::LoadBuiltin, 0, static_cast<int16_t>(bids[op_sel]), 0);
+                push_op(cameo::embed::Op::LoadK, 1, 0, 0);
+                push_op(cameo::embed::Op::LoadK, 2, 1, 0);
+                push_op(cameo::embed::Op::LoadK, 3, 2, 0);
+                push_op(cameo::embed::Op::Call, 0, op_sel == 0u ? 4 : 3, 2);
+            } else {
+                const uint16_t str_bid = static_cast<uint16_t>(
+                    static_cast<uint16_t>(cameo::embed::BuiltinId::StrLen) + (op_sel - 3u) % 24u);
+                push_op(cameo::embed::Op::LoadBuiltin, 0, static_cast<int16_t>(str_bid), 0);
+                push_op(cameo::embed::Op::LoadK, 1, 3, 0);
+                push_op(cameo::embed::Op::LoadK, 2, 4, 0);
+                push_op(cameo::embed::Op::LoadK, 3, 0, 0);
+                const int16_t call_b = (str_bid == static_cast<uint16_t>(cameo::embed::BuiltinId::StrIndexOf)) ? 4 : 3;
+                push_op(cameo::embed::Op::Call, 0, call_b, 4);
+            }
+            push_op(cameo::embed::Op::Return, 0, 2, 0);
+
+            std::vector<uint8_t> protos;
+            put_u32(protos, 0u);      // code_offset
+            put_u32(protos, icount);  // code_count
+            put_u32(protos, 0u);      // const_offset
+            put_u16(protos, 5u);      // const_count
+            put_u16(protos, 0u);      // upval_offset
+            put_u16(protos, 0u);      // upval_count
+            put_u16(protos, 0u);      // name_str_id
+            protos.push_back(0u);     // num_params
+            protos.push_back(8u);     // max_stack
+            protos.push_back(0u);     // flags
+            protos.push_back(0u);     // pad
+
+            img.assign(80u, 0u);
+            img[0] = 'C'; img[1] = 'E'; img[2] = 'M'; img[3] = 'B';
+            img[4] = 1u; img[5] = 0u;
+            img[16] = 1u; img[17] = 0u; // p_count = 1
+            img[18] = 5u; img[19] = 0u; // c_count = 5
+            set_u32(img, 20u, icount);  // i_count
+            img[30] = 2u; img[31] = 0u; // s_count = 2
+            img[32] = 8u; img[33] = 0u; // req_stack = 8
+            img[34] = 1u; img[35] = 0u; // req_frames = 1
+
+            const uint32_t p_off = static_cast<uint32_t>(img.size());
+            img.insert(img.end(), protos.begin(), protos.end());
+            const uint32_t c_off = static_cast<uint32_t>(img.size());
+            img.insert(img.end(), consts.begin(), consts.end());
+            const uint32_t i_off = static_cast<uint32_t>(img.size());
+            img.insert(img.end(), code.begin(), code.end());
+            const uint32_t empty_off = static_cast<uint32_t>(img.size());
+            const uint32_t s_off = static_cast<uint32_t>(img.size());
+            img.insert(img.end(), str_descs.begin(), str_descs.end());
+            const uint32_t sd_off = static_cast<uint32_t>(img.size());
+            img.insert(img.end(), str_data.begin(), str_data.end());
+
+            set_u32(img, 8u, static_cast<uint32_t>(img.size()));
+            set_u32(img, 44u, p_off);
+            set_u32(img, 48u, c_off);
+            set_u32(img, 52u, i_off);
+            set_u32(img, 56u, empty_off);
+            set_u32(img, 60u, empty_off);
+            set_u32(img, 64u, empty_off);
+            set_u32(img, 68u, s_off);
+            set_u32(img, 72u, sd_off);
+            set_u32(img, 76u, static_cast<uint32_t>(str_data.size()));
         } else {
             // Pure random bytes with valid CEMB magic prefix
             img.resize(16u + rng.range(512u));
@@ -250,8 +404,8 @@ void fuzz_cameo_embed(uint64_t seed, uint32_t iters) {
             img[11] = static_cast<uint8_t>((sz >> 24) & 0xFFu);
         }
 
-        // Recompute Castagnoli CRC-32C on 70% of mutations so fuzzer penetrates past checksum gate!
-        if (img.size() >= 16u && rng.chance(7, 10)) {
+        // Recompute Castagnoli CRC-32C on 70% of mutations (always on synthesized kind 4)
+        if (img.size() >= 16u && (mut_kind == 4u || rng.chance(7, 10))) {
             const uint32_t crc = cameo::embed::crc32c(img.data() + 16u, img.size() - 16u);
             img[12] = static_cast<uint8_t>(crc & 0xFFu);
             img[13] = static_cast<uint8_t>((crc >> 8) & 0xFFu);
@@ -263,7 +417,7 @@ void fuzz_cameo_embed(uint64_t seed, uint32_t iters) {
         if (lst == cameo::embed::Status::Ok) {
             ++loaded_count;
             const auto mr = vm.run_main(256u);
-            if (mr.status == cameo::embed::Status::Ok) {
+            if (mr.status == cameo::embed::Status::Ok && mut_kind != 4u) {
                 const cameo::embed::Value arg[1] = {cameo::embed::Value::from_int(1)};
                 cameo::embed::Value out[1]{};
                 (void)vm.call_export("diagnose_bus", arg, out, 256u);

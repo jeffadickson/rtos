@@ -10,6 +10,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include "rtos_cpp26.hpp"
 
 namespace rtos {
 
@@ -18,8 +19,8 @@ template <typename T, size_t MaxSubscribers>
 struct Topic {
     static_assert(__is_trivially_copyable(T),
                   "Topic payload must be trivially copyable");
-    static_assert(MaxSubscribers >= 1 && MaxSubscribers <= 32,
-                  "Topic MaxSubscribers must be in 1..32");
+    static_assert(MaxSubscribers >= size_t{1} && MaxSubscribers <= size_t{32},
+                  RTOS_DIAGNOSTIC(cpp26::format_range_error("Topic::MaxSubscribers", MaxSubscribers, size_t{1}, size_t{32})));
 
     using Callback = void (*)(const T& sample, void* context);
 

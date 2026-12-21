@@ -217,4 +217,75 @@ module NexRTCameoEmbedProof {
     after := s;
   }
 
+  // ===========================================================================
+  // Static .bss String Arena & PoolWatermark Model (matching StaticVm::alloc_dyn_string)
+  // ===========================================================================
+
+  datatype StringArenaState = StringArenaState(
+    dynStrsUsed: nat,
+    arenaUsed: nat,
+    maxDynStrs: nat,
+    maxArenaBytes: nat
+  )
+
+  predicate ValidStringArena(s: StringArenaState)
+  {
+    s.dynStrsUsed <= s.maxDynStrs &&
+    s.arenaUsed <= s.maxArenaBytes
+  }
+
+  datatype StringAllocResult =
+    | AllocFailed(state: StringArenaState)
+    | AllocOk(state: StringArenaState, slot: nat, offset: nat, len: nat)
+
+  // Matches StaticVm::alloc_dyn_string (len >= maxArenaBytes - arenaUsed fails closed).
+  function AllocDynString(s: StringArenaState, len: nat): StringAllocResult
+  {
+    if s.dynStrsUsed >= s.maxDynStrs then
+      AllocFailed(s)
+    else if s.arenaUsed >= s.maxArenaBytes || len >= s.maxArenaBytes - s.arenaUsed then
+      AllocFailed(s)
+    else
+      AllocOk(
+        s.(dynStrsUsed := s.dynStrsUsed + 1, arenaUsed := s.arenaUsed + len + 1),
+        s.dynStrsUsed,
+        s.arenaUsed,
+        len)
+  }
+
+  function ResetStringArenaTo(s: StringArenaState, markDynStrs: nat, markArenaUsed: nat): StringArenaState
+  {
+    var newDyn := if markDynStrs < s.dynStrsUsed then markDynStrs else s.dynStrsUsed;
+    var newArena := if markArenaUsed < s.arenaUsed then markArenaUsed else s.arenaUsed;
+    s.(dynStrsUsed := newDyn, arenaUsed := newArena)
+  }
+
+  // Theorem 6a: Every allocation preserves arena bounds, allocates strictly inside
+  // [0, maxArenaBytes] including its NUL byte, and fails closed without mutating state.
+  lemma StringArenaAllocPreservesBounds(s: StringArenaState, len: nat)
+    requires ValidStringArena(s)
+    ensures var r := AllocDynString(s, len);
+            ValidStringArena(r.state) &&
+            (r.AllocFailed? ==> r.state == s) &&
+            (r.AllocOk? ==>
+              r.slot == s.dynStrsUsed &&
+              r.slot < s.maxDynStrs &&
+              r.offset == s.arenaUsed &&
+              r.offset + r.len + 1 <= s.maxArenaBytes &&
+              r.state.arenaUsed == r.offset + r.len + 1 &&
+              r.state.dynStrsUsed == r.slot + 1)
+  {
+  }
+
+  // Theorem 6b: Resetting to a saved PoolWatermark after any sequence of allocations
+  // reclaims all temporary dynamic strings and preserves ValidStringArena.
+  lemma StringArenaWatermarkConserved(s: StringArenaState, markDynStrs: nat, markArenaUsed: nat, len: nat)
+    requires ValidStringArena(s)
+    requires markDynStrs == s.dynStrsUsed && markArenaUsed == s.arenaUsed
+    ensures var r := AllocDynString(s, len);
+            var restored := ResetStringArenaTo(r.state, markDynStrs, markArenaUsed);
+            ValidStringArena(restored) && restored == s
+  {
+  }
+
 }

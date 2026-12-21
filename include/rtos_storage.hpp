@@ -606,7 +606,7 @@ class JournalFs {
             ++ecc_corrections_;
             if (!blocks_[slot.block].ecc_this_cycle) {
                 blocks_[slot.block].ecc_this_cycle = true;
-                if (blocks_[slot.block].ecc_events != UINT16_MAX) ++blocks_[slot.block].ecc_events;
+                cpp26::sat_inc(blocks_[slot.block].ecc_events);
             }
             blocks_[slot.block].needs_scrub = true;
         } else if (io != IoStatus::ok) {
@@ -817,7 +817,7 @@ public:
                     ++ecc_corrections_;
                     if (!blocks_[b].ecc_this_cycle) {
                         blocks_[b].ecc_this_cycle = true;
-                        if (blocks_[b].ecc_events != UINT16_MAX) ++blocks_[b].ecc_events;
+                        cpp26::sat_inc(blocks_[b].ecc_events);
                     }
                     blocks_[b].needs_scrub = true;
                 } else if (io == IoStatus::ecc_uncorrectable || io == IoStatus::bad_block) {

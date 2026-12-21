@@ -36,8 +36,8 @@ class RateMonotonicPeriod {
 
 public:
     constexpr RateMonotonicPeriod() = default;
-    RateMonotonicPeriod(const RateMonotonicPeriod&) = delete;
-    RateMonotonicPeriod& operator=(const RateMonotonicPeriod&) = delete;
+    RateMonotonicPeriod(const RateMonotonicPeriod&) RTOS_DELETE("RateMonotonicPeriod tracks live loop timing state");
+    RateMonotonicPeriod& operator=(const RateMonotonicPeriod&) RTOS_DELETE("RateMonotonicPeriod tracks live loop timing state");
 
     /// Start or complete one period using explicit caller-provided tick/cycle readings (host & target testable).
     Result step(Tick period_ticks, Tick now_tick, uint64_t now_cycles, Tick& out_sleep_ticks) {

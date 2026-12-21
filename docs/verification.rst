@@ -137,3 +137,22 @@ matrix, configuration reference, and build evidence whenever behavior changes.
 Keep generated logs in build/ and archive release evidence with the reviewed
 source revision. Hardware validation, independent review, and formal qualification
 remain separate activities from the five agent-assisted review iterations.
+
+Fuzzing and Mutation Testing
+----------------------------
+
+* ``storage_fuzz``: differential Hamming-256 ECC fuzzer, stateful single- and
+  double-power-cut ``JournalFs`` differential fuzzer (bad blocks, 1-bit/2-bit
+  ECC flips, GC tombstone retention), and crafted raw-image ``mount()`` fuzzer.
+* ``parsers_fuzz``: structure-aware ELF32 loader fuzzer, CRC-recomputed
+  Cameo.Embed ``CEMB`` v1 fuzzer (including ``Op::AShr``, ``math.clamp``/``gcd``/
+  ``lcm``, and static ``.bss`` ``string.*`` arena), CRC-recomputed Script VM
+  fuzzer, and Monitor UART byte-stream fuzzer.
+* Verilator RTL protocol fuzzing & lint: ``flash_axi_verilator`` and
+  ``hw_sched_axi_verilator`` run randomized skewed/backpressured AXI4-Lite
+  transactions (including simultaneous read/write collision and ``SLVERR``
+  checks), while ``rtl_interface_lint`` runs ``verilator --lint-only -Wall``
+  against ``tests/flash_axi_if_tb.sv``.
+* ``NexRT.Mutate``: deterministic C# mutation campaign covering 50 curated
+  safety, security, and protocol mutants across C++20/23/26 modules and
+  SystemVerilog RTL.

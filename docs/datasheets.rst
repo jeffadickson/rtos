@@ -218,7 +218,7 @@ controllers verified end-to-end under Verilator (``flash_axi_verilator``):
   unified 16 KiB AXI4-Lite multi-flash wrapper with ``ENABLE_*`` synthesis
   parameters, subsystem capability/ID registers (``BASE + 0x3000``), and
   aggregated ``flash_irq`` output.
-* ``include/rtos_storage_axi.hpp``: freestanding C++20 AXI4-Lite transport
+* ``include/rtos_storage_axi.hpp``: freestanding C++20/23/26 AXI4-Lite transport
   drivers (``AxiSpiMaster``, ``AxiOnfiNand``, ``AxiCfiNor``) binding the RTL
   register maps directly to ``SerialNorAdapter``, ``SerialNandAdapter``,
   ``ParallelNandAdapter``, and ``ParallelNorAdapter``.

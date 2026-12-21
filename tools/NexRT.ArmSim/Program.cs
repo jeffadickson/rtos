@@ -142,7 +142,8 @@ internal static class Program
             CreateNoWindow=true,
         };
         foreach(string a in new[]{"-M","mps2-an385","-display","none","-monitor","none",
-            "-serial","stdio","-semihosting-config","enable=on,target=native","-kernel",elf})
+            "-serial","stdio","-semihosting-config","enable=on,target=native",
+            "-icount","shift=3,align=off,sleep=off","-kernel",elf})
             start.ArgumentList.Add(a);
 
         using var proc=Process.Start(start)??throw new IOException("Cannot launch QEMU");

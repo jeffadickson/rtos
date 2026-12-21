@@ -166,7 +166,7 @@ else()
   rtos_memcheck(script_vm_test script_vm)
 endif()
 
-# Cameo.Embed static C++20 VM + NexRT AXI/pointer/monitor/storage/watchpoint/debug integration test.
+# Cameo.Embed static C++20/23/26 VM + NexRT AXI/pointer/monitor/storage/watchpoint/debug integration test.
 add_executable(cameo_embed_test tests/cameo_embed.cpp src/monitor.cpp src/storage.cpp)
 target_include_directories(cameo_embed_test PRIVATE include src tests)
 target_compile_definitions(cameo_embed_test PRIVATE RTOS_TRACE=1 RTOS_MONITOR=1 RTOS_STORAGE=1 RTOS_HW_SCHED=1 RTOS_CAMEO_EMBED=1)
@@ -275,6 +275,41 @@ if(NXR_VERILATOR_EXECUTABLE AND NOT RTOS_HOST_SANITIZERS AND NOT RTOS_HOST_VALGR
   add_custom_target(flash_axi_verilator_sim ALL DEPENDS "${nxr_v_flash_bin}")
   add_test(NAME flash_axi_verilator COMMAND "${nxr_v_flash_bin}")
   set_tests_properties(flash_axi_verilator PROPERTIES TIMEOUT 120)
+
+  set(nxr_v_sched_axi_dir "${CMAKE_BINARY_DIR}/verilator_hw_sched_axi")
+  set(nxr_v_sched_axi_bin "${nxr_v_sched_axi_dir}/Vnexrt_hw_sched_axi")
+  add_custom_command(
+    OUTPUT "${nxr_v_sched_axi_bin}"
+    COMMAND ${NXR_VERILATOR_EXECUTABLE} -Wall --cc --exe --build -j 0
+      --Mdir "${nxr_v_sched_axi_dir}"
+      --top-module nexrt_hw_sched_axi
+      -MAKEFLAGS "${nxr_v_makeflags}"
+      -CFLAGS "-std=c++${RTOS_CXX_STANDARD} -O2 -I${CMAKE_SOURCE_DIR}/include -I${CMAKE_SOURCE_DIR}/src -UNDEBUG"
+      "${CMAKE_SOURCE_DIR}/rtl/nexrt_hw_sched.sv"
+      "${CMAKE_SOURCE_DIR}/rtl/nexrt_hw_sched_axi.sv"
+      "${CMAKE_SOURCE_DIR}/tests/hw_sched_axi_verilator.cpp"
+    DEPENDS "${CMAKE_SOURCE_DIR}/rtl/nexrt_hw_sched.sv"
+            "${CMAKE_SOURCE_DIR}/rtl/nexrt_hw_sched_axi.sv"
+            "${CMAKE_SOURCE_DIR}/tests/hw_sched_axi_verilator.cpp"
+            "${CMAKE_SOURCE_DIR}/include/rtos_hw_sched.hpp"
+            "${CMAKE_SOURCE_DIR}/include/rtos_cpp26.hpp"
+    VERBATIM)
+  add_custom_target(hw_sched_axi_verilator_sim ALL DEPENDS "${nxr_v_sched_axi_bin}")
+  add_test(NAME hw_sched_axi_verilator COMMAND "${nxr_v_sched_axi_bin}")
+  set_tests_properties(hw_sched_axi_verilator PROPERTIES TIMEOUT 120)
+
+  add_test(NAME rtl_interface_lint
+    COMMAND ${NXR_VERILATOR_EXECUTABLE} --lint-only -Wall
+      --top-module flash_axi_if_tb
+      "${CMAKE_SOURCE_DIR}/rtl/nexrt_axi_lite_if.sv"
+      "${CMAKE_SOURCE_DIR}/rtl/nexrt_axi_lite_slave.sv"
+      "${CMAKE_SOURCE_DIR}/rtl/nexrt_spi_flash_axi.sv"
+      "${CMAKE_SOURCE_DIR}/rtl/nexrt_onfi_nand_axi.sv"
+      "${CMAKE_SOURCE_DIR}/rtl/nexrt_cfi_nor_axi.sv"
+      "${CMAKE_SOURCE_DIR}/rtl/nexrt_flash_subsys_axi.sv"
+      "${CMAKE_SOURCE_DIR}/rtl/nexrt_flash_subsys_axi_if.sv"
+      "${CMAKE_SOURCE_DIR}/tests/flash_axi_if_tb.sv")
+  set_tests_properties(rtl_interface_lint PROPERTIES TIMEOUT 60)
 
   if(DOTNET_EXECUTABLE)
     add_test(NAME flagship_evidence

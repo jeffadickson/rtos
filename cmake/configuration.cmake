@@ -74,7 +74,7 @@ option(RTOS_MONITOR "Build optional diagnostic monitor (NXR-038..040; default OF
 
 # Tier 3 sandboxed diagnostic scripting
 option(RTOS_SCRIPT "Build zero-heap fuel-bounded diagnostic bytecode VM (default OFF)" OFF)
-option(RTOS_CAMEO_EMBED "Enable Cameo.Embed static C++20 VM for pointers, AXI MMIO, and hardware debug scripts (default OFF)" OFF)
+option(RTOS_CAMEO_EMBED "Enable Cameo.Embed static C++20/23/26 VM for pointers, AXI MMIO, and hardware debug scripts (default OFF)" OFF)
 
 # Tier 4 optional dynamic ELF32 loader and AMP shared-memory mailbox
 option(RTOS_ELF_LOADER "Build static-arena ELF32 ET_REL module loader (default OFF)" OFF)

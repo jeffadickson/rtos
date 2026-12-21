@@ -504,9 +504,7 @@ bool set_execution_budget(Thread& t, uint64_t max_slice_cycles) {
     t.budget_cycles = max_slice_cycles;
     t.slice_cycles = 0;
 #if RTOS_HW_SCHED
-    const uint32_t hw_budget = max_slice_cycles > UINT32_MAX
-                                   ? UINT32_MAX
-                                   : static_cast<uint32_t>(max_slice_cycles);
+    const uint32_t hw_budget = cpp26::saturate_cast<uint32_t>(max_slice_cycles);
     hw_driver.set_budget(t.hw_slot, hw_budget);
 #endif
     return true;

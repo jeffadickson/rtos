@@ -7,7 +7,7 @@ namespace NexRT.Mutate;
 /// test-suite fault detection strength across NexRT's critical modules.
 /// </summary>
 /// <param name="Id">Unique short identifier for reporting (e.g., <c>STORAGE_HDR_CRC</c>).</param>
-/// <param name="Suite">Logical suite name (<c>storage</c>, <c>elf</c>, <c>script</c>, <c>monitor</c>, or <c>rtl</c>).</param>
+/// <param name="Suite">Logical suite name (<c>services2</c>, <c>lifecycle</c>, <c>storage</c>, <c>services</c>, <c>elf</c>, <c>script</c>, <c>monitor</c>, <c>rtl</c>, <c>kernel</c>, <c>cameo</c>, or <c>hw_sched_rtl</c>).</param>
 /// <param name="RelativeFile">Path to the source or SystemVerilog file relative to the repository root.</param>
 /// <param name="Target">Exact unique substring to replace in <paramref name="RelativeFile"/>.</param>
 /// <param name="Replacement">Mutated substring representing a realistic defect.</param>
@@ -51,14 +51,15 @@ public enum MutantOutcome
 public sealed record MutantResult(MutantSpec Spec, MutantOutcome Outcome, long DurationMs, string Detail);
 
 /// <summary>
-/// Deterministic, zero-Python C# mutation-testing engine for NexRT C++20 firmware
-/// modules and SystemVerilog AXI4-Lite flash RTL.
+/// Deterministic, zero-Python C# mutation-testing engine for NexRT C++20/23/26 firmware
+/// modules and SystemVerilog AXI4-Lite RTL.
 /// </summary>
 public static class Program
 {
     /// <summary>
     /// Curated catalog of high-signal safety, security, and protocol mutants covering
-    /// the journaling filesystem, ELF32 loader, script VM, monitor, and AXI4-Lite RTL.
+    /// services, lifecycle, the journaling filesystem, ELF32 loader, script VM, monitor,
+    /// core kernel/mutex/DMA, Cameo.Embed static VM, AXI4-Lite flash RTL, and hardware scheduler RTL.
     /// </summary>
     public static readonly MutantSpec[] Catalog =
     [
@@ -242,7 +243,63 @@ public static class Program
             "        bit_odd[0]  = b[1] ^ b[3] ^ b[5] ^ b[7];",
             "        bit_odd[0]  = b[1] ^ b[3] ^ b[5];",
             "flash_axi_verilator_sim", "^flash_axi_verilator$",
-            "Corrupt hardware 22-bit Hamming-256 ECC parity tap")
+            "Corrupt hardware 22-bit Hamming-256 ECC parity tap"),
+
+        // --- Core Kernel, Mutex & DMA (src/scheduler.hpp, src/mutex.cpp, src/dma.cpp) ---
+        new("KERN_SCHED_PRIO", "kernel", "src/scheduler.hpp",
+            "if (available(*t, cpu) && (!best || priority(*t) > priority(*best))) {",
+            "if (available(*t, cpu) && (!best || priority(*t) >= priority(*best))) {",
+            "scheduler_test", "^scheduler$",
+            "Break equal-priority FIFO tie-breaking in Scheduler::pick()"),
+        new("KERN_MUTEX_DEADLOCK", "kernel", "src/mutex.cpp",
+            "if (owner_ == self) return Result::deadlock;",
+            "if (false) return Result::deadlock;",
+            "mutex_test", "^mutex_inheritance$",
+            "Disable recursive self-lock deadlock rejection in Mutex::lock()"),
+        new("KERN_MUTEX_PI", "kernel", "src/mutex.cpp",
+            "if (waiter->effective_priority > effective) effective = waiter->effective_priority;",
+            "if (false) effective = waiter->effective_priority;",
+            "mutex_test", "^mutex_inheritance$",
+            "Disable priority inheritance propagation in Mutex::priority_changed()"),
+        new("KERN_DMA_STALE_GEN", "kernel", "src/dma.cpp",
+            "if (completion.ticket.generation != generation_) return Status::stale;",
+            "if (false) return Status::stale;",
+            "dma_test", "^dma_ownership$",
+            "Accept stale DMA completion generation tickets in Channel::poll()"),
+
+        // --- Cameo.Embed Static VM (include/cameo_embed_vm.hpp) ---
+        new("CAMEO_CRC_BYPASS", "cameo", "include/cameo_embed_vm.hpp",
+            "if (actual_crc != expected_crc) return Status::ChecksumMismatch;",
+            "if (false && actual_crc != expected_crc) return Status::ChecksumMismatch;",
+            "cameo_embed_test", "^cameo_embed$",
+            "Bypass CEMB v1 Castagnoli CRC-32C verification in StaticVm::load()"),
+        new("CAMEO_RO_WRITE_DENY", "cameo", "include/cameo_embed_vm.hpp",
+            "if (axi_read_only_ && (flags & ImageFlags::kHasMemWrite) != 0u) {",
+            "if (false) {",
+            "cameo_embed_test", "^cameo_embed$",
+            "Allow kHasMemWrite CEMB images under axi_read_only lockout"),
+        new("CAMEO_ASHR_SIGN", "cameo", "include/cameo_embed_vm.hpp",
+            "const uint64_t mask = (~uint64_t{0}) << (64u - static_cast<unsigned>(n));",
+            "const uint64_t mask = 0u;",
+            "cameo_embed_test", "^cameo_embed$",
+            "Corrupt arithmetic right shift sign-extension in Op::AShr"),
+        new("CAMEO_WATERMARK_STR", "cameo", "include/cameo_embed_vm.hpp",
+            "if (mark.dyn_strs_used < dyn_strs_used_) dyn_strs_used_ = mark.dyn_strs_used;",
+            "if (false) dyn_strs_used_ = mark.dyn_strs_used;",
+            "cameo_embed_test", "^cameo_embed$",
+            "Leak dynamic string descriptors across PoolWatermark reset"),
+
+        // --- Hardware Scheduler RTL & AXI4-Lite Wrapper (rtl/nexrt_hw_sched*.sv) ---
+        new("RTL_HWSCHED_AXI_RW", "hw_sched_rtl", "rtl/nexrt_hw_sched_axi.sv",
+            "assign s_axi_arready = rst_n && !s_axi_rvalid && !do_write;",
+            "assign s_axi_arready = rst_n && !s_axi_rvalid;",
+            "hw_sched_axi_verilator_sim", "^hw_sched_axi_verilator$",
+            "Re-inject simultaneous AXI4-Lite read/write core_addr collision"),
+        new("RTL_HWSCHED_TMR_VOTE", "hw_sched_rtl", "rtl/nexrt_hw_sched.sv",
+            "thr_v[i]        = vote19(thr_a[i], thr_b[i], thr_c[i]);",
+            "thr_v[i]        = thr_a[i];",
+            "hw_sched_verilator_sim", "^hw_sched_verilator$",
+            "Disable 2-of-3 TMR majority voting on thread state registers")
     ];
 
     /// <summary>
@@ -313,7 +370,7 @@ public static class Program
         Console.Error.WriteLine("Usage:");
         Console.Error.WriteLine("  NexRT.Mutate self-test");
         Console.Error.WriteLine("  NexRT.Mutate check <repo-root>");
-        Console.Error.WriteLine("  NexRT.Mutate run <repo-root> <build-dir> [--suite all|services2|lifecycle|storage|services|elf|script|monitor|rtl] [--timeout-sec 20]");
+        Console.Error.WriteLine("  NexRT.Mutate run <repo-root> <build-dir> [--suite all|services2|lifecycle|storage|services|elf|script|monitor|rtl|kernel|cameo|hw_sched_rtl] [--timeout-sec 20]");
     }
 
     private static int RunSelfTest()

@@ -1,8 +1,8 @@
-Cameo.Embed Static C++20 VM
-===========================
+Cameo.Embed Static C++20/23/26 VM
+=================================
 
 ``RTOS_CAMEO_EMBED`` (default ``OFF``) integrates the zero-heap, freestanding
-C++20 **Cameo.Embed** bytecode virtual machine (``include/cameo_embed_vm.hpp``)
+C++20/23/26 **Cameo.Embed** bytecode virtual machine (``include/cameo_embed_vm.hpp``)
 and NexRT adapter (``include/rtos_cameo_embed.hpp``) for hardware bring-up,
 AXI peripheral diagnostics, and deterministic embedded scripting without
 reflashing firmware.
@@ -12,10 +12,10 @@ Static Firmware Contract
 
 * **Zero heap**: no ``malloc``, ``free``, ``operator new``, or ``operator delete``.
   ``cameo::embed::StaticVm`` and ``cameo::embed::PackageReceiver`` store all
-  stacks, frames, globals, fixed records, AXI scratchpad, and window descriptors
-  in fixed-capacity ``.bss`` arrays.
+  stacks, frames, globals, fixed records, string arena (``2048 B``, 64 descriptors),
+  AXI scratchpad, and window descriptors in fixed-capacity ``.bss`` arrays.
 * **Zero exceptions, zero RTTI, zero runtime constructors**: compiles cleanly
-  under ``-std=c++26 -ffreestanding -fno-exceptions -fno-rtti -fno-builtin``
+  under ``-ffreestanding -fno-exceptions -fno-rtti -fno-builtin`` (C++20/23/26)
   and passes the ``Rtos.Tools`` forbidden-symbol and ``.init_array`` audit.
 * **Integer-only by default** (``CAMEO_EMBED_ENABLE_FLOAT=0``): zero ``double``
   operations and zero ``libm`` / soft-float footprint on RV32IM and ARM Cortex-M3.
@@ -23,13 +23,18 @@ Static Firmware Contract
   ``cameo::embed::Value`` from 16 bytes to 8 bytes (cutting stack/global/record
   SRAM usage by ~50% on 32-bit MCUs like Cortex-M3 and RV32IM; mutually
   exclusive with ``CAMEO_EMBED_ENABLE_FLOAT=1``).
+* **Arithmetic & static-arena builtins**: supports signed arithmetic right shift
+  (``Op::AShr``), ``math.clamp`` / ``gcd`` / ``lcm``, and 24 zero-heap
+  ``string.*`` builtins backed by the static ``.bss`` arena with watermark
+  reclamation (``PoolWatermark``) and fail-closed ``Status::StringPoolExhausted``.
 * **No physical units, no dynamic hash dictionaries, no heap strings**: scripts
   are statically validated by ``cameo embed`` (``teal-cs/src/Cameo.Embed``) and
   sealed into 8-byte-aligned, Castagnoli CRC-32C (``0x82F63B78``) ``CEMB`` v1
   packages.
 * **Formal proof & header parity**: ``formal/CameoEmbedProof.dfy`` models
   fail-closed ``CEMB`` verification, global read-only lockout, ``MemoryWindow``
-  bounds/alignment soundness, bounded step termination, and ``step_one`` progress;
+  bounds/alignment soundness, bounded step termination, ``step_one`` progress,
+  and static ``.bss`` string arena bounds and watermark conservation;
   ``teal-cs/embed/cameo_embed/run.sh`` verifies byte-for-byte parity between
   ``teal-cs`` and ``rtos`` headers when ``NEXRT_DIR`` is set.
 

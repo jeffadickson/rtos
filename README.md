@@ -47,8 +47,10 @@ No service is added to the nano image by reading or including the guide.
 cmake --preset host
 cmake --build --preset host
 ctest --preset host
-cmake --preset riscue -DRISCV_TOOLCHAIN_PREFIX=/path/to/riscv64-unknown-elf-
+cmake --preset riscue
 cmake --build --preset riscue
+cmake --preset arm-stress-mpu
+cmake --build --preset arm-stress-mpu --target demo arm_stress
 ```
 
 CMake 3.22+, Ninja, .NET 10 SDK, and a C++20 or newer compiler are required.
