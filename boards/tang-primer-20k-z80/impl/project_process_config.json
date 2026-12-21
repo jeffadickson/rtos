@@ -1,0 +1,22 @@
+{
+  "OUTPUT_BASE_NAME": "tang_primer_20k_z80",
+  "TopModule": "tang_primer_20k_z80_top",
+  "IncludePath": [
+    "."
+  ],
+  "Synthesize_tool": "GowinSyn",
+  "Verilog_Standard": "Vlg_Std_Sysv2017",
+  "VHDL_Standard": "VHDL_Std_1993",
+  "Run_Timing_Driven": true,
+  "Correct_Hold_Violation": true,
+  "Place_Option": "0",
+  "Route_Option": "0",
+  "COMPRESS": false,
+  "CRC_CHECK": true,
+  "POWER_ON_RESET_MONITOR": true,
+  "PRINT_BSRAM_VALUE": true,
+  "PROCESS_CONFIGURATION_VERSION": "1.0",
+  "Promote_Physical_Constraint_Warning_to_Error": true,
+  "Unused_Pin": "As_input_tri_stated_with_pull_up",
+  "VCCAUX": "3.3"
+}

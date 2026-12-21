@@ -137,19 +137,86 @@ printing ``TANG20K_Z80_PASS`` and lighting LED3, it accepts USB-UART commands:
 * ``l``: toggle user LED bit 0 (LED2).
 * ``h`` or ``?``: show command help.
 
+Tang Primer 20K Dock variant
+----------------------------
+
+For the SO-DIMM **Sipeed Tang Primer 20K Dock**
+(``GW2A-LV18PG256C8/I7``, Gowin family ``GW2A-18C``), wrapper
+``rtl/z80_tang20k/tang_primer_20k_z80_top.sv`` instantiates ``tang20k_z80_top``
+with ``BTN_ACTIVE_LOW = 1'b1``. Constraints, pre-packed ``tang20k-z80-hwtest``
+ROM images, ``tang_primer_20k_z80.gprj``, and ``build_gowin.tcl`` live in
+``boards/tang-primer-20k-z80/``.
+
+.. list-table:: Tang Primer 20K Dock pin assignments
+   :header-rows: 1
+
+   * - Signal
+     - Pin
+     - I/O standard
+     - Notes
+   * - ``clk``
+     - ``H11``
+     - ``LVCMOS33``
+     - 27 MHz oscillator (``GCLKT_0``, Bank 0)
+   * - ``uart_tx``
+     - ``M11``
+     - ``LVCMOS33``
+     - FPGA TX to BL702 USB-UART bridge (Bank 2)
+   * - ``uart_rx``
+     - ``T13``
+     - ``LVCMOS33``
+     - BL702 USB-UART bridge to FPGA RX (Bank 2)
+   * - ``btn_rst``
+     - ``T10``
+     - ``LVCMOS33``
+     - Dock push button **S0** (active-LOW reset, ``PULL_MODE=UP``, ``SI``/``D2``)
+   * - ``btn_user``
+     - ``T3``
+     - ``LVCMOS15``
+     - Dock push button **S1** (active-LOW user IRQ line 2, Bank 4 1.5 V DDR3 bank)
+   * - ``leds[0]``
+     - ``C13``
+     - ``LVCMOS33``
+     - Active-LOW heartbeat (~0.8 Hz, ``DONE`` dual-purpose pin)
+   * - ``leds[1]``
+     - ``A13``
+     - ``LVCMOS33``
+     - Active-LOW UART TX activity (``READY`` dual-purpose pin)
+   * - ``leds[2]``
+     - ``N16``
+     - ``LVCMOS33``
+     - Active-LOW UART RX activity or user LED bit 0
+   * - ``leds[3]``
+     - ``N14``
+     - ``LVCMOS33``
+     - Active-LOW test ``PASS`` (solid ON)
+   * - ``leds[4]``
+     - ``L14``
+     - ``LVCMOS33``
+     - Active-LOW test ``FAIL``
+   * - ``leds[5]``
+     - ``L16``
+     - ``LVCMOS33``
+     - Active-LOW CPU ``HALT`` indicator
+
+Because ``T10``, ``A13``, and ``C13`` share configuration pins, builds enable
+``MSPI``, ``SSPI``, ``READY``, and ``DONE`` as regular GPIO (handled
+automatically by ``boards/tang-primer-20k-z80/build_gowin.tcl`` and the
+``tang_primer_20k_z80_bitstream`` CMake target).
+
 Build, simulate, and flash
 --------------------------
 
 .. code-block:: sh
 
-   # 1. Build host tools and Verilator RTL simulator (OSS CAD Suite on PATH)
+   # 1. Build host tools and Verilator RTL simulators (OSS CAD Suite on PATH)
    cmake -S . -B build/host -G Ninja -DCMAKE_BUILD_TYPE=Debug \
      -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
      -DRTOS_Z80_SIMULATION=ON
    cmake --build build/host
-   ctest --test-dir build/host -R z80_tang20k_verilator --output-on-failure
+   ctest --test-dir build/host -R 'z80_tang.*verilator' --output-on-failure
 
-   # 2. Build Tang Nano 20K Z80 firmware, pack ROM hex images, and run checks
+   # 2. Build Tang 20K Z80 firmware, pack ROM hex images, and run checks
    cmake --preset tang20k-z80-hwtest \
      -DRTOS_PREBUILT_NATIVE_TOOLS=$PWD/build/host/native-tools
    cmake --build --preset tang20k-z80-hwtest
@@ -157,27 +224,33 @@ Build, simulate, and flash
 
    # 3. Synthesize, place-and-route (27 MHz), and pack bitstream (.fs)
    cmake --build --preset tang20k-z80-hwtest --target tang20k_z80_bitstream
+   cmake --build --preset tang20k-z80-hwtest --target tang_primer_20k_z80_bitstream
 
-   # 4. Flash to Tang Nano 20K (SRAM or persistent flash with -f)
+   # 4. Flash to Tang Nano 20K or Tang Primer 20K Dock (SRAM, or flash with -f)
    openFPGALoader -b tangnano20k build/tang20k-z80-hwtest/tang20k_z80.fs
-   # openFPGALoader -b tangnano20k -f build/tang20k-z80-hwtest/tang20k_z80.fs
+   openFPGALoader -b tangprimer20k build/tang20k-z80-hwtest/tang_primer_20k_z80.fs
+   # openFPGALoader -b tangprimer20k -f build/tang20k-z80-hwtest/tang_primer_20k_z80.fs
 
-   # 5. Open USB-UART console at 115200 8N1 (pick the second BL616 ttyUSB/ttyACM)
+   # 5. Open USB-UART console at 115200 8N1 (pick the second BL616/BL702 ttyUSB/ttyACM)
    tio -b 115200 /dev/ttyUSB1
 
 For Gowin EDA or standalone OSS CAD Suite builds (without CMake/LLVM-Z80),
-``boards/tang-nano-20k-z80/rom_lo.hex`` and ``rom_hi.hex`` hold the default
-pre-packed ``tang20k-z80-hwtest`` ROM images so
-``boards/tang-nano-20k-z80/tang20k_z80.gprj`` builds out of the box. Presets
-``tang20k-z80-nano`` and ``tang20k-z80-stress`` pack the corresponding Z80 demo
-images for the same SoC.
+``boards/tang-nano-20k-z80/rom_lo.hex`` and ``rom_hi.hex`` (and the matching
+copies under ``boards/tang-primer-20k-z80/``) hold the default pre-packed
+``tang20k-z80-hwtest`` ROM images so both ``.gprj`` projects build out of the
+box. On the Primer 20K Dock, run ``gw_sh build_gowin.tcl`` inside
+``boards/tang-primer-20k-z80/`` to apply the required dual-purpose pin options.
+Presets ``tang20k-z80-nano`` and ``tang20k-z80-stress`` pack the corresponding
+Z80 demo images for the same SoC.
 
 Verification boundary
 ---------------------
 
 Automated checks run end-to-end Verilator RTL simulation of the compiled ROM
-images (including real 115200 8N1 serial framing, RX injection, S2 IRQ, and S1
-reset), ``Rtos.Tools`` static-storage/constructor audits, and Yosys +
-``nextpnr-himbaechel`` + ``gowin_pack`` timing/bitstream generation. Physical
-board bring-up is completed by flashing ``tang20k_z80.fs`` onto the Tang Nano
-20K and opening the USB-UART console.
+images (including real 115200 8N1 serial framing, RX injection, user IRQ, and
+reset across both active-HIGH and active-LOW button polarities),
+``Rtos.Tools`` static-storage/constructor audits, and Yosys +
+``nextpnr-himbaechel`` + ``gowin_pack`` timing/bitstream generation for both
+boards. Physical board bring-up is completed by flashing ``tang20k_z80.fs`` or
+``tang_primer_20k_z80.fs`` onto the target board and opening the USB-UART
+console.

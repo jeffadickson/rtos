@@ -10,7 +10,7 @@
   "cmake/dependencies.cmake": "fb5a2692ba0a7aaf06a546258512df479ecb958f5ac87b0a2402d551117bca5a",
   "cmake/firmware.cmake": "1fc9c5c2438c1690ad881a74127710d81b184170cdaa853569b1da7926bf382f",
   "cmake/host-memory.cmake": "61a058cf805215216865549686827072dff15576b16e2d1ceb766d638f65ee9a",
-  "cmake/host-tests.cmake": "6a9371e2d65e0635b6fb494b249cc2cd601c12e24633d8b56cd179d55ccbf073",
+  "cmake/host-tests.cmake": "bf76f870b669095306410e4451c482826f3ed015a72232ff5ada67c0a4ff8f6b",
   "cmake/host-tools.cmake": "16e9bbf036f34c6eb06aea791277aeec92ca9bff12df46a08415376a645b31f2",
   "cmake/microblaze-toolchain.cmake": "4d6f4f005def35abd85b33aa34a68a176fc3f8bb35494451899a30b8a305350c",
   "cmake/modules.cmake": "20ffbe71f6ec6e85530502d32c2b0a5cdad0bcabe72e99412806fc7b9cda8ece",

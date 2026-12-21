@@ -325,11 +325,15 @@ void tick(Vtang20k_z80_top& dut, UartMonitor& mon, UartDriver& drv) {
     mon.step(dut.uart_tx);
 }
 
-int run_selftest() {
+int run_selftest(bool active_low) {
+    const int btn_idle = active_low ? 1 : 0;
+    const int btn_press = active_low ? 0 : 1;
+
     std::vector<uint8_t> rom;
     build_selftest_rom(rom);
 
-    const auto tmp = std::filesystem::temp_directory_path() / "nexrt_z80_tang20k_selftest";
+    const auto tmp = std::filesystem::temp_directory_path() /
+                     (active_low ? "nexrt_z80_tang_primer_20k_selftest" : "nexrt_z80_tang20k_selftest");
     std::filesystem::create_directories(tmp);
     const auto lo_path = tmp / "rom_lo.hex";
     const auto hi_path = tmp / "rom_hi.hex";
@@ -346,8 +350,8 @@ int run_selftest() {
     UartDriver drv;
 
     dut.clk = 0;
-    dut.btn_rst = 0;
-    dut.btn_user = 0;
+    dut.btn_rst = btn_idle;
+    dut.btn_user = btn_idle;
     dut.uart_rx = 1;
     dut.eval();
 
@@ -364,9 +368,9 @@ int run_selftest() {
         if (!pressed_s2 && mon.log.find("OKZT") != std::string::npos) {
             pressed_s2 = true;
             s2_cycles = 40;
-            dut.btn_user = 1;
+            dut.btn_user = btn_press;
         } else if (s2_cycles > 0) {
-            if (--s2_cycles == 0) dut.btn_user = 0;
+            if (--s2_cycles == 0) dut.btn_user = btn_idle;
         }
 
         tick(dut, mon, drv);
@@ -391,11 +395,11 @@ int run_selftest() {
         return 1;
     }
 
-    // Exercise active-HIGH S1 reset button and confirm clean reboot emitting "OK".
+    // Exercise reset button and confirm clean reboot emitting "OK".
     mon.log.clear();
-    dut.btn_rst = 1;
+    dut.btn_rst = btn_press;
     for (int i = 0; i < 40; ++i) tick(dut, mon, drv);
-    dut.btn_rst = 0;
+    dut.btn_rst = btn_idle;
 
     bool reboot_ok = false;
     for (uint64_t cycle = 0; cycle < 40000; ++cycle) {
@@ -412,21 +416,20 @@ int run_selftest() {
     std::filesystem::remove_all(tmp);
 
     if (!reboot_ok) {
-        std::fprintf(stderr, "FAIL: S1 reset did not reboot cleanly (log='%s')\n", mon.log.c_str());
+        std::fprintf(stderr, "FAIL: reset button did not reboot cleanly (log='%s')\n", mon.log.c_str());
         return 1;
     }
 
-    std::printf("PASS: Tang Nano 20K Z80 SoC RTL self-test (ROM/RAM, 115200 8N1 TX/RX, timer IRQ, S2 ext IRQ, LEDs, S1 reset)\n");
+    std::printf("PASS: %s Z80 SoC RTL self-test (ROM/RAM, 115200 8N1 TX/RX, timer IRQ, user ext IRQ, LEDs, reset)\n",
+                active_low ? "Tang Primer 20K Dock" : "Tang Nano 20K");
     return 0;
 }
 
 } // namespace
 
 int main(int argc, char** argv) {
-    if (argc == 2 && std::strcmp(argv[1], "--self-test") == 0) {
-        return run_selftest();
-    }
-
+    bool selftest = false;
+    bool active_low = false;
     std::string rom_dir;
     std::vector<std::string> expect;
     std::string wait_marker;
@@ -436,7 +439,11 @@ int main(int argc, char** argv) {
 
     for (int i = 1; i < argc; ++i) {
         const std::string arg = argv[i];
-        if (arg == "--rom-dir" && i + 1 < argc) {
+        if (arg == "--self-test") {
+            selftest = true;
+        } else if (arg == "--active-low") {
+            active_low = true;
+        } else if (arg == "--rom-dir" && i + 1 < argc) {
             rom_dir = argv[++i];
         } else if (arg == "--expect" && i + 1 < argc) {
             expect.push_back(argv[++i]);
@@ -450,10 +457,14 @@ int main(int argc, char** argv) {
             max_cycles = std::strtoull(argv[++i], nullptr, 10);
         } else {
             std::fprintf(stderr,
-                         "Usage: %s --self-test | --rom-dir DIR [--wait-for M] [--expect M]... [--send-rx STR] [--press-s2] [--max-cycles N]\n",
+                         "Usage: %s --self-test [--active-low] | --rom-dir DIR [--active-low] [--wait-for M] [--expect M]... [--send-rx STR] [--press-s2] [--max-cycles N]\n",
                          argv[0]);
             return 1;
         }
+    }
+
+    if (selftest) {
+        return run_selftest(active_low);
     }
 
     if (rom_dir.empty()) {
@@ -473,14 +484,17 @@ int main(int argc, char** argv) {
     const char* vargs[] = {argv[0], arg_lo.c_str(), arg_hi.c_str()};
     Verilated::commandArgs(3, const_cast<char**>(vargs));
 
+    const int btn_idle = active_low ? 1 : 0;
+    const int btn_press = active_low ? 0 : 1;
+
     Vtang20k_z80_top dut;
     UartMonitor mon;
     mon.echo = true;
     UartDriver drv;
 
     dut.clk = 0;
-    dut.btn_rst = 0;
-    dut.btn_user = 0;
+    dut.btn_rst = btn_idle;
+    dut.btn_user = btn_idle;
     dut.uart_rx = 1;
     dut.eval();
 
@@ -506,11 +520,11 @@ int main(int argc, char** argv) {
             rx_sent = true;
         }
         if (phase1_done && rx_sent && !drv.busy() && !s2_sent && mon.idle()) {
-            dut.btn_user = 1;
+            dut.btn_user = btn_press;
             s2_hold = 40;
             s2_sent = true;
         } else if (s2_hold > 0) {
-            if (--s2_hold == 0) dut.btn_user = 0;
+            if (--s2_hold == 0) dut.btn_user = btn_idle;
         }
 
         tick(dut, mon, drv);

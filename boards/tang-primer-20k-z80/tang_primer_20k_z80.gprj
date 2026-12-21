@@ -1,0 +1,22 @@
+<?xml version="1" encoding="UTF-8"?>
+<!DOCTYPE gowin-fpga-project>
+<Project>
+    <Template>FPGA</Template>
+    <Version>5</Version>
+    <Device name="GW2A-18C" pn="GW2A-LV18PG256C8/I7">gw2a18c-011</Device>
+    <FileList>
+        <File path="../../rtl/z80_tang20k/third_party/tv80/tv80_alu.v" type="file.verilog" enable="1"/>
+        <File path="../../rtl/z80_tang20k/third_party/tv80/tv80_mcode.v" type="file.verilog" enable="1"/>
+        <File path="../../rtl/z80_tang20k/third_party/tv80/tv80_reg.v" type="file.verilog" enable="1"/>
+        <File path="../../rtl/z80_tang20k/third_party/tv80/tv80_core.v" type="file.verilog" enable="1"/>
+        <File path="../../rtl/z80_tang20k/third_party/tv80/tv80s.v" type="file.verilog" enable="1"/>
+        <File path="../../rtl/z80_tang20k/nexrt_z80_rom.sv" type="file.verilog" enable="1"/>
+        <File path="../../rtl/z80_tang20k/nexrt_z80_ram.sv" type="file.verilog" enable="1"/>
+        <File path="../../rtl/z80_tang20k/nexrt_z80_uart.sv" type="file.verilog" enable="1"/>
+        <File path="../../rtl/z80_tang20k/nexrt_z80_soc.sv" type="file.verilog" enable="1"/>
+        <File path="../../rtl/z80_tang20k/tang20k_z80_top.sv" type="file.verilog" enable="1"/>
+        <File path="../../rtl/z80_tang20k/tang_primer_20k_z80_top.sv" type="file.verilog" enable="1"/>
+        <File path="tang_primer_20k_z80.cst" type="file.cst" enable="1"/>
+        <File path="tang_primer_20k_z80.sdc" type="file.sdc" enable="1"/>
+    </FileList>
+</Project>

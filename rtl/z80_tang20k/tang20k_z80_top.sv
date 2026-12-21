@@ -10,6 +10,7 @@ module tang20k_z80_top #(
     parameter int UART_BAUD_DIV = 234,
     parameter int POR_CYCLES = 4096,
     parameter int DEBOUNCE_CYCLES = 270000,
+    parameter bit BTN_ACTIVE_LOW = 1'b0,
     parameter ROM_LO_FILE = `ROM_LO_FILE,
     parameter ROM_HI_FILE = `ROM_HI_FILE
 ) (
@@ -24,6 +25,9 @@ module tang20k_z80_top #(
     localparam int DEB_W = $clog2(DEBOUNCE_CYCLES + 1);
     localparam logic [POR_W-1:0] POR_LAST = POR_W'(POR_CYCLES - 1);
     localparam logic [DEB_W-1:0] DEB_LAST = DEB_W'(DEBOUNCE_CYCLES - 1);
+
+    wire btn_rst_act = BTN_ACTIVE_LOW ? ~btn_rst : btn_rst;
+    wire btn_user_act = BTN_ACTIVE_LOW ? ~btn_user : btn_user;
 
     // Power-on reset counter and button synchronizers rely on FPGA configuration init (0).
     /* verilator lint_off PROCASSINIT */
@@ -40,7 +44,7 @@ module tang20k_z80_top #(
         end
     end
 
-    // Synchronize and debounce active-HIGH push buttons S1 (reset) and S2 (user).
+    // Synchronize and debounce reset and user push buttons after normalizing polarity to active-HIGH.
     logic [1:0]       rst_sync = 2'b00;
     logic             rst_deb = 1'b0;
     logic [DEB_W-1:0] rst_deb_cnt = '0;
@@ -52,7 +56,7 @@ module tang20k_z80_top #(
     /* verilator lint_on PROCASSINIT */
 
     always_ff @(posedge clk) begin
-        rst_sync <= {rst_sync[0], btn_rst};
+        rst_sync <= {rst_sync[0], btn_rst_act};
         if (rst_sync[1] == rst_deb) begin
             rst_deb_cnt <= '0;
         end else if (rst_deb_cnt == DEB_LAST) begin
@@ -62,7 +66,7 @@ module tang20k_z80_top #(
             rst_deb_cnt <= rst_deb_cnt + DEB_W'(1);
         end
 
-        usr_sync <= {usr_sync[0], btn_user};
+        usr_sync <= {usr_sync[0], btn_user_act};
         usr_deb_prev <= usr_deb;
         if (usr_sync[1] == usr_deb) begin
             usr_deb_cnt <= '0;
