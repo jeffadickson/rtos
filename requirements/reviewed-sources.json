@@ -2,7 +2,7 @@
   ".clang-tidy": "17b0815b6dfca1d7c62b831ee5da3c32b7d34efafb8ecda09dfb757d3aec13f5",
   "AGENTS.md": "6f824d5519abf7e3b3bee28094c41a05ee850eeac4c767926e764860f0582cfa",
   "CMakeLists.txt": "ee1a4b75f92e69151f7610c4caf14a9fb5705cbed76b4f51e6eab9f3205a9495",
-  "CMakePresets.json": "1e90997cd16d8ef0d04034347674053ca1ab3f2b94a5eb08c3e387a0e279e90d",
+  "CMakePresets.json": "72d013a4fb2068ad08fd97110b8de67f5bb7fd0b48ce7280e906ac8503348671",
   "cmake/arm-mps2-toolchain.cmake": "fe865bdfba4c18323640cfc8b22481e3ce95020232a9f46003eddec8bc30c599",
   "cmake/arm-simulation.cmake": "7aa8be5bf7d40a9ebfcde5ed0f542b20eabf64fb611e3cf43198fb08ee1aa843",
   "cmake/configuration.cmake": "e24d854fd3cedc1d3b45eb760a95858e0f4f82a7e591b72412c648c4578c66a7",

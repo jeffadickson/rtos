@@ -385,7 +385,7 @@
         "CMAKE_BUILD_TYPE": "MinSizeRel",
         "RTOS_BUILD_FIRMWARE": "ON",
         "RTOS_Z80_SIMULATION": "ON",
-        "RTOS_MAX_THREADS": "5",
+        "RTOS_MAX_THREADS": "8",
         "RTOS_IDLE_STACK_BYTES": "512",
         "RTOS_BOOT_STACK_BYTES": "1024",
         "RTOS_TICK_HZ": "100",
@@ -394,7 +394,7 @@
         "RTOS_STACK_WATERMARK": "ON",
         "RTOS_ROUND_ROBIN": "ON",
         "RTOS_SYNC": "ON",
-        "RTOS_LOGGING": "OFF",
+        "RTOS_LOGGING": "ON",
         "RTOS_ETHERNET": "OFF",
         "RTOS_WEB": "OFF"
       }

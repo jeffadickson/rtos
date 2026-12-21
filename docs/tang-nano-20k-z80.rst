@@ -126,14 +126,26 @@ I/O port map
 Interactive bench firmware
 --------------------------
 
-Preset ``tang20k-z80-hwtest`` builds ``examples/z80_tang20k.cpp``, which checks
-``.data`` ROM-to-RAM copy, ROM write protection, external IRQ line 0 software
-pend/ack, callee and live IRQ register/shadow canaries, priority inheritance,
-32-round FIFO IPC, 64-bit timer monotonicity, and stack guards/watermarks. After
-printing ``TANG20K_Z80_PASS`` and lighting LED3, it accepts USB-UART commands:
+Preset ``tang20k-z80-hwtest`` builds ``examples/z80_tang20k.cpp`` with
+``RTOS_MAX_THREADS=8`` and ``RTOS_LOGGING=ON`` (9 threads total including idle),
+streaming output through NexRT's zero-heap queued ``rtos::Logger::printf``
+drained by a priority-6 UART worker thread. Each round checks ``.data``
+ROM-to-RAM copy (first boot), ROM write protection, external IRQ line 0 software
+pend/ack, callee ``IX`` and live IRQ register/shadow canaries (positive and
+negative probes), ``PreemptLock``, ``AtomicU32``, priority inheritance under an
+active medium-priority CPU hog, contended 2-producer/1-consumer FIFO + mutex IPC,
+32-round ``ping``/``pong`` semaphore handoff, direct thread notifications,
+concurrent worker logging, 64-bit timer monotonicity, logger integrity, and
+stack guards/watermarks across all 9 threads.
 
-* ``r`` (or pressing **S2**): re-run the suite (prints ``TANG20K_Z80_RERUN_PASS``).
-* ``s``: print live ``rtos::snapshot()`` metrics and stack watermarks.
+After printing ``TANG20K_Z80_PASS`` and lighting LED3, it enters continuous
+soak mode (printing compact ``[SOAK #N]`` lines and a full 9-thread snapshot
+every 5 rounds) with USB-UART commands:
+
+* ``p``: pause or resume continuous soak mode (``SOAK=PAUSED`` / ``SOAK=RUNNING``).
+* ``r`` (or pressing **S2** on Tang Nano 20K / **S1** on Tang Primer 20K Dock):
+  re-run the full verbose suite (prints ``TANG20K_Z80_RERUN_PASS``).
+* ``s``: print live ``rtos::snapshot()`` metrics, logger stats, and stack watermarks.
 * ``l``: toggle user LED bit 0 (LED2).
 * ``h`` or ``?``: show command help.
 
