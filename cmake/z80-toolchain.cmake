@@ -1,0 +1,50 @@
+set(CMAKE_SYSTEM_NAME Generic)
+set(CMAKE_SYSTEM_PROCESSOR z80)
+set(CMAKE_TRY_COMPILE_TARGET_TYPE STATIC_LIBRARY)
+
+set(Z80_TOOLCHAIN_ROOT "$ENV{LLVM_Z80_ROOT}" CACHE PATH "Root directory of LLVM-Z80 toolchain")
+if(NOT Z80_TOOLCHAIN_ROOT)
+  if(EXISTS "/home/antigravity/toolchains/llvm-z80/bin/clang++")
+    set(Z80_TOOLCHAIN_ROOT "/home/antigravity/toolchains/llvm-z80")
+  else()
+    find_program(_nxr_z80_clang NAMES clang++ clang)
+    if(_nxr_z80_clang)
+      get_filename_component(_nxr_z80_bin "${_nxr_z80_clang}" DIRECTORY)
+      get_filename_component(Z80_TOOLCHAIN_ROOT "${_nxr_z80_bin}" DIRECTORY)
+    endif()
+  endif()
+endif()
+if(NOT Z80_TOOLCHAIN_ROOT OR NOT EXISTS "${Z80_TOOLCHAIN_ROOT}/bin/clang++")
+  message(FATAL_ERROR "LLVM-Z80 toolchain not found. Set Z80_TOOLCHAIN_ROOT or LLVM_Z80_ROOT.")
+endif()
+
+set(CMAKE_C_COMPILER "${Z80_TOOLCHAIN_ROOT}/bin/clang")
+set(CMAKE_CXX_COMPILER "${Z80_TOOLCHAIN_ROOT}/bin/clang++")
+set(CMAKE_ASM_COMPILER "${Z80_TOOLCHAIN_ROOT}/bin/clang")
+set(CMAKE_LINKER "${Z80_TOOLCHAIN_ROOT}/bin/ld.lld" CACHE FILEPATH "ld.lld linker")
+set(CMAKE_AR "${Z80_TOOLCHAIN_ROOT}/bin/llvm-ar" CACHE FILEPATH "ar")
+set(CMAKE_NM "${Z80_TOOLCHAIN_ROOT}/bin/llvm-nm" CACHE FILEPATH "nm")
+set(CMAKE_OBJCOPY "${Z80_TOOLCHAIN_ROOT}/bin/llvm-objcopy" CACHE FILEPATH "objcopy")
+set(CMAKE_OBJDUMP "${Z80_TOOLCHAIN_ROOT}/bin/llvm-objdump" CACHE FILEPATH "objdump")
+find_program(CMAKE_SIZE NAMES size llvm-size HINTS "${Z80_TOOLCHAIN_ROOT}/bin" REQUIRED)
+
+# Disable LLVM-Z80's default non-reentrant static frame allocation so preempted
+# threads and interrupt handlers keep isolated frames on their own stacks.
+set(Z80_BASE_FLAGS "--target=z80 -Xclang -target-feature -Xclang -static-frame -mllvm --z80-static-frames=false")
+set(CMAKE_C_FLAGS_INIT "${Z80_BASE_FLAGS} -ffreestanding -fno-builtin")
+set(CMAKE_CXX_FLAGS_INIT "${Z80_BASE_FLAGS} -ffreestanding -fno-builtin -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit -fno-unwind-tables -fno-asynchronous-unwind-tables")
+set(CMAKE_ASM_FLAGS_INIT "--target=z80")
+
+# Invoke ld.lld directly because clang's Z80 driver unconditionally injects its
+# built-in z80.ld before user -Wl,-T arguments.
+set(CMAKE_C_LINK_EXECUTABLE "<CMAKE_LINKER> -static <CMAKE_C_LINK_FLAGS> <LINK_FLAGS> <OBJECTS> -o <TARGET> <LINK_LIBRARIES>")
+set(CMAKE_CXX_LINK_EXECUTABLE "<CMAKE_LINKER> -static <CMAKE_CXX_LINK_FLAGS> <LINK_FLAGS> <OBJECTS> -o <TARGET> <LINK_LIBRARIES>")
+
+if(NOT DEFINED RTOS_LIBGCC)
+  set(_nxr_z80_rt "${Z80_TOOLCHAIN_ROOT}/lib/z80/z80_rt.a")
+  if(EXISTS "${_nxr_z80_rt}")
+    set(RTOS_LIBGCC "${_nxr_z80_rt}" CACHE FILEPATH "LLVM-Z80 compiler-rt archive")
+  else()
+    set(RTOS_LIBGCC "" CACHE FILEPATH "LLVM-Z80 compiler-rt archive")
+  endif()
+endif()

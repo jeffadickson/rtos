@@ -135,4 +135,6 @@ if(RTOS_SIMULATION)
 endif()
 
 include(cmake/arm-simulation.cmake)
+include(cmake/z80-simulation.cmake)
+include(cmake/tang20k-z80.cmake)
 include(cmake/dependencies.cmake)

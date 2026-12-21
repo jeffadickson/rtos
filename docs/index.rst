@@ -18,6 +18,8 @@ worst-case execution time, or hardware validation.
    uart-demo
    arm-stress
    arm-canaries
+   z80-port
+   tang-nano-20k-z80
    ipc-stress
    host-memory
    evidence

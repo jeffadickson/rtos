@@ -1,0 +1,183 @@
+Tang Nano 20K Z80 SoC
+======================
+
+The ``tang-nano-20k-z80`` target runs NexRT's single-hart Zilog Z80 port on a
+synthesizable soft SoC built for the **Sipeed Tang Nano 20K**
+(``GW2AR-LV18QN88C8/I7``, Gowin family ``GW2A-18C``) with USB-UART console output
+over the onboard BL616 USB-to-serial bridge.
+
+Hardware architecture
+---------------------
+
+* **CPU:** Vendored MIT-licensed TV80 synchronous Z80 core (``tv80s``,
+  ``Mode = 0``, ``T2Write = 1``, ``IOWait = 1``) running directly from the
+  onboard 27 MHz crystal oscillator (zero wait states).
+* **Memory map (on-chip GW2A BSRAM, 64 KiB total):**
+
+  * ``0x0000..0x7FFF``: 32 KiB synchronous ROM bank (``rom_lo.hex``).
+  * ``0x8000..0xBFFF``: 16 KiB synchronous ROM bank (``rom_hi.hex``).
+  * ``0xC000..0xFFFF``: 16 KiB synchronous RAM (``_stack_top = 0xFFF0``).
+
+  ``ports/z80/link_tang20k.ld`` places vectors, code, constants, and the
+  ``.data`` load image in the 48 KiB ROM; ``ports/z80/start.S`` copies ``.data``
+  to RAM and zeroes ``.bss`` at reset.
+* **UART:** 115200 baud 8N1 transceiver (``BAUD_DIV = 234``, 115385 baud actual,
+  +0.16% error) with a 64-byte TX FIFO and 16-byte RX FIFO wired to the
+  Tang Nano 20K USB-UART bridge.
+* **Timer & IRQ controller:** 64-bit monotonic 27 MHz cycle counter with atomic
+  latch and compare commit plus an IM 1 interrupt controller compatible with
+  ``ports/z80/rtos_port.hpp``.
+
+Tang Nano 20K pinout and LEDs
+-----------------------------
+
+Constraints live in ``boards/tang-nano-20k-z80/tang20k_z80.cst`` (Gowin EDA),
+``tang20k_z80_oss.cst`` (``nextpnr-himbaechel``), and ``tang20k_z80.sdc``.
+
+.. list-table:: Physical pin assignments (``LVCMOS33``)
+   :header-rows: 1
+
+   * - Signal
+     - Pin
+     - Notes
+   * - ``clk``
+     - ``4``
+     - 27 MHz onboard oscillator (``BUFG``)
+   * - ``uart_tx``
+     - ``69``
+     - FPGA TX to BL616 USB-UART bridge
+   * - ``uart_rx``
+     - ``70``
+     - BL616 USB-UART bridge to FPGA RX
+   * - ``btn_rst``
+     - ``88``
+     - Push button S1 (active-HIGH reset, debounced)
+   * - ``btn_user``
+     - ``87``
+     - Push button S2 (active-HIGH user IRQ line 2, debounced)
+   * - ``leds[0]``
+     - ``15``
+     - Active-LOW heartbeat (~1 Hz)
+   * - ``leds[1]``
+     - ``16``
+     - Active-LOW UART TX activity
+   * - ``leds[2]``
+     - ``17``
+     - Active-LOW UART RX activity or user LED bit 0
+   * - ``leds[3]``
+     - ``18``
+     - Active-LOW test ``PASS`` (lit when port ``0x01`` written with ``0x00``)
+   * - ``leds[4]``
+     - ``19``
+     - Active-LOW test ``FAIL`` (lit when port ``0x01`` written non-zero)
+   * - ``leds[5]``
+     - ``20``
+     - Active-LOW CPU ``HALT`` indicator
+
+I/O port map
+------------
+
+.. list-table:: Hardware I/O ports (``cpu_addr[7:0]``)
+   :header-rows: 1
+
+   * - Port
+     - Access
+     - Function
+   * - ``0x00``
+     - W / R
+     - UART TX push / RX head byte (popped after read completes)
+   * - ``0x01``
+     - W / R
+     - Test status latch (``0`` = PASS, non-zero = FAIL) / Board ID + status + S2
+   * - ``0x02``
+     - R
+     - UART status: bit 0 TX ready, bit 1 TX idle, bit 2 RX valid, bit 3 TX full
+   * - ``0x03``
+     - R/W
+     - User LED register (bits ``3:0``)
+   * - ``0x10``
+     - R
+     - ``IRQ_CAUSE`` (``15`` = timer, ``16`` = external, ``0`` = none)
+   * - ``0x11``
+     - R/W
+     - ``IRQ_CTRL`` (bit 0 timer enable, bit 1 external IRQ enable)
+   * - ``0x12``
+     - R/W
+     - ``EXT_IRQ_ENABLE`` (bit 0 SW, bit 1 UART RX, bit 2 S2 button)
+   * - ``0x13``
+     - R/W
+     - ``EXT_IRQ_PENDING`` (write ORs bits to software-pend)
+   * - ``0x14``
+     - W
+     - ``EXT_IRQ_ACK`` (write-1-to-clear)
+   * - ``0x20``
+     - W
+     - ``TIMER_LATCH`` (captures 64-bit counter atomically)
+   * - ``0x20..0x27``
+     - R
+     - ``TIMER_NOW[0..7]`` (little-endian)
+   * - ``0x28..0x2F``
+     - W
+     - ``TIMER_CMP[0..7]`` (writing ``0x2F`` commits compare atomically)
+   * - ``0x28``
+     - R
+     - ``TIMER_STATUS`` (bit 0 armed, bit 1 pending)
+
+Interactive bench firmware
+--------------------------
+
+Preset ``tang20k-z80-hwtest`` builds ``examples/z80_tang20k.cpp``, which checks
+``.data`` ROM-to-RAM copy, ROM write protection, external IRQ line 0 software
+pend/ack, callee and live IRQ register/shadow canaries, priority inheritance,
+32-round FIFO IPC, 64-bit timer monotonicity, and stack guards/watermarks. After
+printing ``TANG20K_Z80_PASS`` and lighting LED3, it accepts USB-UART commands:
+
+* ``r`` (or pressing **S2**): re-run the suite (prints ``TANG20K_Z80_RERUN_PASS``).
+* ``s``: print live ``rtos::snapshot()`` metrics and stack watermarks.
+* ``l``: toggle user LED bit 0 (LED2).
+* ``h`` or ``?``: show command help.
+
+Build, simulate, and flash
+--------------------------
+
+.. code-block:: sh
+
+   # 1. Build host tools and Verilator RTL simulator (OSS CAD Suite on PATH)
+   cmake -S . -B build/host -G Ninja -DCMAKE_BUILD_TYPE=Debug \
+     -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
+     -DRTOS_Z80_SIMULATION=ON
+   cmake --build build/host
+   ctest --test-dir build/host -R z80_tang20k_verilator --output-on-failure
+
+   # 2. Build Tang Nano 20K Z80 firmware, pack ROM hex images, and run checks
+   cmake --preset tang20k-z80-hwtest \
+     -DRTOS_PREBUILT_NATIVE_TOOLS=$PWD/build/host/native-tools
+   cmake --build --preset tang20k-z80-hwtest
+   cmake --build --preset tang20k-z80-hwtest --target static_contract_check
+
+   # 3. Synthesize, place-and-route (27 MHz), and pack bitstream (.fs)
+   cmake --build --preset tang20k-z80-hwtest --target tang20k_z80_bitstream
+
+   # 4. Flash to Tang Nano 20K (SRAM or persistent flash with -f)
+   openFPGALoader -b tangnano20k build/tang20k-z80-hwtest/tang20k_z80.fs
+   # openFPGALoader -b tangnano20k -f build/tang20k-z80-hwtest/tang20k_z80.fs
+
+   # 5. Open USB-UART console at 115200 8N1 (pick the second BL616 ttyUSB/ttyACM)
+   tio -b 115200 /dev/ttyUSB1
+
+For Gowin EDA or standalone OSS CAD Suite builds (without CMake/LLVM-Z80),
+``boards/tang-nano-20k-z80/rom_lo.hex`` and ``rom_hi.hex`` hold the default
+pre-packed ``tang20k-z80-hwtest`` ROM images so
+``boards/tang-nano-20k-z80/tang20k_z80.gprj`` builds out of the box. Presets
+``tang20k-z80-nano`` and ``tang20k-z80-stress`` pack the corresponding Z80 demo
+images for the same SoC.
+
+Verification boundary
+---------------------
+
+Automated checks run end-to-end Verilator RTL simulation of the compiled ROM
+images (including real 115200 8N1 serial framing, RX injection, S2 IRQ, and S1
+reset), ``Rtos.Tools`` static-storage/constructor audits, and Yosys +
+``nextpnr-himbaechel`` + ``gowin_pack`` timing/bitstream generation. Physical
+board bring-up is completed by flashing ``tang20k_z80.fs`` onto the Tang Nano
+20K and opening the USB-UART console.

@@ -309,6 +309,146 @@
         "RTOS_WEB": "OFF",
         "RTOS_ETHERNET": "OFF"
       }
+    },
+    {
+      "name": "z80-nano",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/z80-nano",
+      "toolchainFile": "${sourceDir}/cmake/z80-toolchain.cmake",
+      "cacheVariables": {
+        "RTOS_TARGET_ID": "z80-sim",
+        "RTOS_APPLICATION": "examples/z80_nano.cpp",
+        "RTOS_Z80_SIM_MODE": "nano",
+        "CMAKE_BUILD_TYPE": "MinSizeRel",
+        "RTOS_BUILD_FIRMWARE": "ON",
+        "RTOS_Z80_SIMULATION": "ON",
+        "RTOS_MAX_THREADS": "2",
+        "RTOS_IDLE_STACK_BYTES": "512",
+        "RTOS_BOOT_STACK_BYTES": "1024",
+        "RTOS_TICK_HZ": "20",
+        "RTOS_METRICS": "ON",
+        "RTOS_STACK_GUARD": "ON",
+        "RTOS_STACK_WATERMARK": "ON",
+        "RTOS_ROUND_ROBIN": "ON",
+        "RTOS_SYNC": "OFF",
+        "RTOS_LOGGING": "OFF",
+        "RTOS_ETHERNET": "OFF",
+        "RTOS_WEB": "OFF"
+      }
+    },
+    {
+      "name": "z80-stress",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/z80-stress",
+      "toolchainFile": "${sourceDir}/cmake/z80-toolchain.cmake",
+      "cacheVariables": {
+        "RTOS_TARGET_ID": "z80-sim",
+        "RTOS_APPLICATION": "examples/z80_stress.cpp",
+        "RTOS_Z80_SIM_MODE": "stress",
+        "CMAKE_BUILD_TYPE": "MinSizeRel",
+        "RTOS_BUILD_FIRMWARE": "ON",
+        "RTOS_Z80_SIMULATION": "ON",
+        "RTOS_Z80_STRESS_WITNESS": "ON",
+        "RTOS_MAX_THREADS": "7",
+        "RTOS_IDLE_STACK_BYTES": "512",
+        "RTOS_BOOT_STACK_BYTES": "1024",
+        "RTOS_TICK_HZ": "20",
+        "RTOS_METRICS": "ON",
+        "RTOS_STACK_GUARD": "ON",
+        "RTOS_STACK_WATERMARK": "ON",
+        "RTOS_ROUND_ROBIN": "ON",
+        "RTOS_SYNC": "ON",
+        "RTOS_LOGGING": "OFF",
+        "RTOS_ETHERNET": "OFF",
+        "RTOS_WEB": "OFF"
+      }
+    },
+    {
+      "name": "z80-stress-tickless",
+      "inherits": "z80-stress",
+      "binaryDir": "${sourceDir}/build/z80-stress-tickless",
+      "cacheVariables": {
+        "RTOS_TICKLESS": "ON",
+        "RTOS_LOGGING": "ON",
+        "RTOS_TICK_HZ": "25",
+        "RTOS_STRESS_QUEUE_CAPACITY": "3"
+      }
+    },
+    {
+      "name": "tang20k-z80-hwtest",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/tang20k-z80-hwtest",
+      "toolchainFile": "${sourceDir}/cmake/z80-toolchain.cmake",
+      "cacheVariables": {
+        "RTOS_TARGET_ID": "tang-nano-20k-z80",
+        "RTOS_APPLICATION": "examples/z80_tang20k.cpp",
+        "CMAKE_BUILD_TYPE": "MinSizeRel",
+        "RTOS_BUILD_FIRMWARE": "ON",
+        "RTOS_Z80_SIMULATION": "ON",
+        "RTOS_MAX_THREADS": "5",
+        "RTOS_IDLE_STACK_BYTES": "512",
+        "RTOS_BOOT_STACK_BYTES": "1024",
+        "RTOS_TICK_HZ": "100",
+        "RTOS_METRICS": "ON",
+        "RTOS_STACK_GUARD": "ON",
+        "RTOS_STACK_WATERMARK": "ON",
+        "RTOS_ROUND_ROBIN": "ON",
+        "RTOS_SYNC": "ON",
+        "RTOS_LOGGING": "OFF",
+        "RTOS_ETHERNET": "OFF",
+        "RTOS_WEB": "OFF"
+      }
+    },
+    {
+      "name": "tang20k-z80-nano",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/tang20k-z80-nano",
+      "toolchainFile": "${sourceDir}/cmake/z80-toolchain.cmake",
+      "cacheVariables": {
+        "RTOS_TARGET_ID": "tang-nano-20k-z80",
+        "RTOS_APPLICATION": "examples/z80_nano.cpp",
+        "CMAKE_BUILD_TYPE": "MinSizeRel",
+        "RTOS_BUILD_FIRMWARE": "ON",
+        "RTOS_Z80_SIMULATION": "ON",
+        "RTOS_MAX_THREADS": "2",
+        "RTOS_IDLE_STACK_BYTES": "512",
+        "RTOS_BOOT_STACK_BYTES": "1024",
+        "RTOS_TICK_HZ": "100",
+        "RTOS_METRICS": "ON",
+        "RTOS_STACK_GUARD": "ON",
+        "RTOS_STACK_WATERMARK": "ON",
+        "RTOS_ROUND_ROBIN": "ON",
+        "RTOS_SYNC": "OFF",
+        "RTOS_LOGGING": "OFF",
+        "RTOS_ETHERNET": "OFF",
+        "RTOS_WEB": "OFF"
+      }
+    },
+    {
+      "name": "tang20k-z80-stress",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/tang20k-z80-stress",
+      "toolchainFile": "${sourceDir}/cmake/z80-toolchain.cmake",
+      "cacheVariables": {
+        "RTOS_TARGET_ID": "tang-nano-20k-z80",
+        "RTOS_APPLICATION": "examples/z80_stress.cpp",
+        "CMAKE_BUILD_TYPE": "MinSizeRel",
+        "RTOS_BUILD_FIRMWARE": "ON",
+        "RTOS_Z80_SIMULATION": "ON",
+        "RTOS_Z80_STRESS_WITNESS": "ON",
+        "RTOS_MAX_THREADS": "7",
+        "RTOS_IDLE_STACK_BYTES": "512",
+        "RTOS_BOOT_STACK_BYTES": "1024",
+        "RTOS_TICK_HZ": "100",
+        "RTOS_METRICS": "ON",
+        "RTOS_STACK_GUARD": "ON",
+        "RTOS_STACK_WATERMARK": "ON",
+        "RTOS_ROUND_ROBIN": "ON",
+        "RTOS_SYNC": "ON",
+        "RTOS_LOGGING": "OFF",
+        "RTOS_ETHERNET": "OFF",
+        "RTOS_WEB": "OFF"
+      }
     }
   ],
   "buildPresets": [
@@ -366,7 +506,13 @@
     { "name": "flagship-banked", "configurePreset": "flagship-banked" },
     { "name": "storage-riscue", "configurePreset": "storage-riscue" },
     { "name": "flight-riscue", "configurePreset": "flight-riscue" },
-    { "name": "bench-riscue", "configurePreset": "bench-riscue" }
+    { "name": "bench-riscue", "configurePreset": "bench-riscue" },
+    { "name": "z80-nano", "configurePreset": "z80-nano" },
+    { "name": "z80-stress", "configurePreset": "z80-stress" },
+    { "name": "z80-stress-tickless", "configurePreset": "z80-stress-tickless" },
+    { "name": "tang20k-z80-hwtest", "configurePreset": "tang20k-z80-hwtest" },
+    { "name": "tang20k-z80-nano", "configurePreset": "tang20k-z80-nano" },
+    { "name": "tang20k-z80-stress", "configurePreset": "tang20k-z80-stress" }
   ],
   "testPresets": [
     { "name": "host-asan", "configurePreset": "host-asan", "output": { "outputOnFailure": true } },

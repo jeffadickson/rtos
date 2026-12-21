@@ -186,6 +186,10 @@ struct Scheduler {
 };
 // No loop proportional to missed ticks. Hardware time is monotonic modulo 2^64.
 inline uint64_t elapsed_ticks(uint64_t now, uint64_t deadline, uint32_t period) {
-    return now < deadline ? 0 : (now-deadline)/period+1;
+    if (now < deadline) return 0;
+    const uint64_t late = now - deadline;
+    if (late < period) return 1;
+    if (late <= UINT32_MAX) return static_cast<uint32_t>(late) / period + 1u;
+    return late / period + 1;
 }
 }

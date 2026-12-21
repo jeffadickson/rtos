@@ -20,6 +20,26 @@
       "sources": []
     },
     {
+      "id": "z80-sim",
+      "architecture": "z80",
+      "cpu": "Zilog Z80 (single-hart simulation)",
+      "status": "simulation-bringup",
+      "physicalCpuLimit": 1,
+      "firmwareReady": true,
+      "sources": []
+    },
+    {
+      "id": "tang-nano-20k-z80",
+      "architecture": "z80",
+      "cpu": "TV80 Z80 soft SoC (Tang Nano 20K)",
+      "status": "cross-built",
+      "physicalCpuLimit": 1,
+      "firmwareReady": true,
+      "sources": [
+        "https://wiki.sipeed.com/hardware/en/tang/tang-nano-20k/nano-20k.html"
+      ]
+    },
+    {
       "id": "vorago-va108xx",
       "architecture": "armv6-m",
       "cpu": "Cortex-M0",

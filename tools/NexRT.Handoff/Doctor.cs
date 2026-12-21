@@ -13,7 +13,7 @@ internal static partial class Program
     private static async Task<int> Doctor(string root,string profiles,Dictionary<string,string> options)
     {
         var selected=(profiles=="all"?"host,docs,analysis,arm,riscv,rtl":profiles).Split(',').ToHashSet(StringComparer.Ordinal);
-        string[] known=["host","docs","analysis","arm","riscv","rtl"];
+        string[] known=["host","docs","analysis","arm","riscv","rtl","z80"];
         if(selected.Count==0||selected.Any(item=>!known.Contains(item)))throw new ArgumentException("Unknown dependency profile");
         var report=new List<string>();int failures=0;
         void Check(bool success,string name,string detail){string line=$"{(success?"PASS":"FAIL")} {name}: {detail}";report.Add(line);Console.WriteLine(line);if(!success)++failures;}
@@ -71,6 +71,13 @@ internal static partial class Program
         {
             foreach(string tool in new[]{"g++","gcc","nm","size"})await Tool("ARM "+tool,arm+tool,["--version"],new(2,0));
             await Tool("QEMU ARM",Setting(options,"qemu","QEMU_ARM","qemu-system-arm"),["--version"],new(8,2,2));
+        }
+        if(selected.Contains("z80"))
+        {
+            string z80Root=Setting(options,"z80-root","LLVM_Z80_ROOT","/home/antigravity/toolchains/llvm-z80");
+            foreach(string tool in new[]{"clang++","ld.lld","llvm-nm"})await Tool("Z80 "+tool,Path.Combine(z80Root,"bin",tool),["--version"],new(18,0));
+            await Tool("size","size",["--version"],new(2,0));
+            FileCheck("libz80ex header","/usr/include/z80ex/z80ex.h");
         }
         if(selected.Contains("riscv")||selected.Contains("rtl"))
             foreach(string tool in new[]{"g++","gcc","nm","size","objcopy"})await Tool("RISC-V "+tool,riscv+tool,["--version"],new(2,0));

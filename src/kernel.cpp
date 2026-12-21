@@ -955,6 +955,10 @@ bool stack_usage(const Thread& thread, StackUsage& output, size_t budget_bytes) 
 /// Validation hook runs only after assembly has saved the full integer context.
 extern "C" void rtos_arm_stress_tick(const uint32_t* frame, uint64_t elapsed);
 #endif
+#if defined(RTOS_Z80_STRESS_WITNESS) && RTOS_Z80_STRESS_WITNESS
+/// Validation hook runs only after Z80 assembly has saved main, index, and shadow registers.
+extern "C" void rtos_z80_stress_tick(const uint32_t* frame, uint64_t elapsed);
+#endif
 
 #if RTOS_USER_MODE
 #if defined(__arm__)
@@ -1113,7 +1117,10 @@ extern "C" uint32_t* rtos_trap(uint32_t* frame, uint32_t cause) {
 #if defined(RTOS_ARM_STRESS_WITNESS) && RTOS_ARM_STRESS_WITNESS
         rtos_arm_stress_tick(frame, elapsed);
 #endif
-        local().deadline += elapsed * local().period;
+#if defined(RTOS_Z80_STRESS_WITNESS) && RTOS_Z80_STRESS_WITNESS
+        rtos_z80_stress_tick(frame, elapsed);
+#endif
+        local().deadline += (elapsed == 1u) ? uint64_t{local().period} : elapsed * local().period;
 #if RTOS_SMP
         // Per-CPU preemption timers share one logical timebase.
         const auto global_ticks = rtos::detail::elapsed_ticks(now, shared_deadline, local().period);

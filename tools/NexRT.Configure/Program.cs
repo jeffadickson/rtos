@@ -60,7 +60,7 @@ internal static class Program
         if(c.Targets.Select(t=>t.Id).Distinct().Count()!=c.Targets.Length||c.Profiles.Select(p=>p.Id).Distinct().Count()!=c.Profiles.Length) throw new InvalidDataException("Duplicate identity.");
         foreach(var t in c.Targets)
             if(!Id(t.Id)||t.PhysicalCpuLimit is <1 or >64||t.Status is not("planned" or "provisional" or "cross-built" or "simulation-bringup")||
-               t.FirmwareReady!=((t.Id=="riscue"&&t.Status=="cross-built")||(t.Id=="qemu-mps2-m3"&&t.Status=="simulation-bringup")))
+               t.FirmwareReady!=((t.Id is "riscue" or "tang-nano-20k-z80"&&t.Status=="cross-built")||(t.Id is "qemu-mps2-m3" or "z80-sim"&&t.Status=="simulation-bringup")))
                 throw new InvalidDataException("Invalid target/readiness.");
         foreach(var p in c.Profiles)
         {

@@ -73,6 +73,16 @@ No ARM or MicroBlaze assembly is substituted with RISC-V instructions.
      - Cortex-M3
      - Dedicated QEMU AN385 simulation BSP with SVC/SysTick, BASEPRI and integer
        PSP frames. This is not a VORAGO or Zynq board port.
+   * - z80-sim
+     - Zilog Z80
+     - Single-hart LLVM-Z80 ELF simulation port using ``libz80ex``, IM 1 timer
+       and external interrupts, ``RST 0x30`` yield, and full main/index/shadow
+       register frames. See :doc:`z80-port`.
+   * - tang-nano-20k-z80
+     - TV80 Z80 soft SoC
+     - Sipeed Tang Nano 20K (``GW2AR-LV18QN88C8/I7``) hardware SoC with 48 KiB
+       BSRAM ROM, 16 KiB BSRAM RAM, 115200 8N1 USB-UART, 64-bit timer, and IM 1
+       IRQ controller. See :doc:`tang-nano-20k-z80`.
    * - vorago-va108xx
      - Cortex-M0
      - Provisional interpretation of "virago". PendSV/SVC, NVIC, timer,

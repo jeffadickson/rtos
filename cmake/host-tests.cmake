@@ -276,6 +276,48 @@ if(NXR_VERILATOR_EXECUTABLE AND NOT RTOS_HOST_SANITIZERS AND NOT RTOS_HOST_VALGR
   add_test(NAME flash_axi_verilator COMMAND "${nxr_v_flash_bin}")
   set_tests_properties(flash_axi_verilator PROPERTIES TIMEOUT 120)
 
+  set(nxr_v_z80_dir "${CMAKE_BINARY_DIR}/verilator_z80_tang20k")
+  set(nxr_v_z80_bin "${nxr_v_z80_dir}/z80_tang20k_verilator")
+  set(nxr_v_z80_rtl "${CMAKE_SOURCE_DIR}/rtl/z80_tang20k")
+  add_custom_command(
+    OUTPUT "${nxr_v_z80_bin}"
+    COMMAND ${NXR_VERILATOR_EXECUTABLE} -Wall --cc --exe --build -j 0
+      --Mdir "${nxr_v_z80_dir}"
+      --top-module tang20k_z80_top
+      -o z80_tang20k_verilator
+      -GPOR_CYCLES=16
+      -GDEBOUNCE_CYCLES=8
+      -MAKEFLAGS "${nxr_v_makeflags}"
+      -CFLAGS "-std=c++${RTOS_CXX_STANDARD} -O2 -UNDEBUG"
+      "${nxr_v_z80_rtl}/tv80.vlt"
+      "${nxr_v_z80_rtl}/third_party/tv80/tv80_alu.v"
+      "${nxr_v_z80_rtl}/third_party/tv80/tv80_mcode.v"
+      "${nxr_v_z80_rtl}/third_party/tv80/tv80_reg.v"
+      "${nxr_v_z80_rtl}/third_party/tv80/tv80_core.v"
+      "${nxr_v_z80_rtl}/third_party/tv80/tv80s.v"
+      "${nxr_v_z80_rtl}/nexrt_z80_rom.sv"
+      "${nxr_v_z80_rtl}/nexrt_z80_ram.sv"
+      "${nxr_v_z80_rtl}/nexrt_z80_uart.sv"
+      "${nxr_v_z80_rtl}/nexrt_z80_soc.sv"
+      "${nxr_v_z80_rtl}/tang20k_z80_top.sv"
+      "${CMAKE_SOURCE_DIR}/tests/z80_tang20k_verilator.cpp"
+    DEPENDS "${nxr_v_z80_rtl}/tv80.vlt"
+            "${nxr_v_z80_rtl}/third_party/tv80/tv80_alu.v"
+            "${nxr_v_z80_rtl}/third_party/tv80/tv80_mcode.v"
+            "${nxr_v_z80_rtl}/third_party/tv80/tv80_reg.v"
+            "${nxr_v_z80_rtl}/third_party/tv80/tv80_core.v"
+            "${nxr_v_z80_rtl}/third_party/tv80/tv80s.v"
+            "${nxr_v_z80_rtl}/nexrt_z80_rom.sv"
+            "${nxr_v_z80_rtl}/nexrt_z80_ram.sv"
+            "${nxr_v_z80_rtl}/nexrt_z80_uart.sv"
+            "${nxr_v_z80_rtl}/nexrt_z80_soc.sv"
+            "${nxr_v_z80_rtl}/tang20k_z80_top.sv"
+            "${CMAKE_SOURCE_DIR}/tests/z80_tang20k_verilator.cpp"
+    VERBATIM)
+  add_custom_target(z80_tang20k_verilator_sim ALL DEPENDS "${nxr_v_z80_bin}")
+  add_test(NAME z80_tang20k_verilator COMMAND "${nxr_v_z80_bin}" --self-test)
+  set_tests_properties(z80_tang20k_verilator PROPERTIES TIMEOUT 120)
+
   if(DOTNET_EXECUTABLE)
     add_test(NAME flagship_evidence
       COMMAND ${flagship_tool_COMMAND} verify "${nxr_v_sched_bin}" "${nxr_v_rf_bin}"

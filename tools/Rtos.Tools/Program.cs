@@ -9,7 +9,7 @@ internal static class Program
 {
     /// <summary>Names forbidden by the project's static-only firmware policy.</summary>
     private static readonly Regex Forbidden = new(
-        @"\b(malloc|calloc|realloc|free|aligned_alloc|memalign|valloc|pvalloc|sbrk|_sbrk|_malloc_r|_calloc_r|_realloc_r|_free_r|_memalign_r|_sbrk_r|__cxa_guard_acquire|__cxa_atexit)\b|operator (new|delete)|_GLOBAL__sub_I[._]|__cxx_global_var_init|__static_initialization_and_destruction",
+        @"\b_?(malloc|calloc|realloc|free|aligned_alloc|memalign|valloc|pvalloc|sbrk|_malloc_r|_calloc_r|_realloc_r|_free_r|_memalign_r|_sbrk_r|__cxa_guard_acquire|__cxa_atexit)\b|operator (new|delete)|_GLOBAL__sub_I[._]|__cxx_global_var_init|__static_initialization_and_destruction",
         RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1));
 
     /// <summary>Dispatches firmware checks, dual I/O campaigns and tool self-tests.</summary>
@@ -110,20 +110,33 @@ internal static class Program
     {
         Directory.CreateDirectory(directory);
         bool arm=architecture=="qemu-mps2-m3";
-        if(!arm&&architecture!="riscue")throw new ArgumentException("Unsupported static-contract architecture");
+        bool z80Tang=architecture=="tang-nano-20k-z80";
+        bool z80=architecture=="z80-sim"||z80Tang;
+        if(!arm&&!z80&&architecture!="riscue")throw new ArgumentException("Unsupported static-contract architecture");
         bool isClang = Path.GetFileName(cxx).Contains("clang", StringComparison.OrdinalIgnoreCase);
-        string[] isa = arm
-            ? (isClang
-                ? ["--target=thumbv7m-none-eabi", "-mcpu=cortex-m3", "-mthumb", "-mfloat-abi=soft", "-fuse-ld=lld-20"]
-                : ["-mcpu=cortex-m3", "-mthumb", "-mfloat-abi=soft"])
-            : (isClang
-                ? ["--target=riscv32-unknown-elf", "-march=rv32im_zicsr", "-mabi=ilp32", "-mcmodel=medlow", "-mno-relax", "-fuse-ld=lld-20"]
-                : ["-march=rv32im_zicsr", "-mabi=ilp32", "-mno-relax", "-msmall-data-limit=0"]);
+        string portDir = arm ? "arm-mps2" : (z80 ? "z80" : "riscue");
+        string linkScript = Path.Combine(root, "ports", portDir, z80Tang ? "link_tang20k.ld" : "link.ld");
+        string[] isa = z80
+            ? ["--target=z80", "-Xclang", "-target-feature", "-Xclang", "-static-frame", "-mllvm", "--z80-static-frames=false",
+               "-fno-threadsafe-statics", "-fno-use-cxa-atexit", "-fno-unwind-tables", "-fno-asynchronous-unwind-tables"]
+            : arm
+                ? (isClang
+                    ? ["--target=thumbv7m-none-eabi", "-mcpu=cortex-m3", "-mthumb", "-mfloat-abi=soft", "-fuse-ld=lld-20"]
+                    : ["-mcpu=cortex-m3", "-mthumb", "-mfloat-abi=soft"])
+                : (isClang
+                    ? ["--target=riscv32-unknown-elf", "-march=rv32im_zicsr", "-mabi=ilp32", "-mcmodel=medlow", "-mno-relax", "-fuse-ld=lld-20"]
+                    : ["-march=rv32im_zicsr", "-mabi=ilp32", "-mno-relax", "-msmall-data-limit=0"]);
         // The lifetime probes deliberately use the portable minimum dialect.
-        string[] flags = [..isa, "-std=c++20",
-            "-ffreestanding", "-fno-builtin", "-fno-exceptions", "-fno-rtti", "-nostdlib",
-            "-ffunction-sections", "-fdata-sections",arm?"-Wl,--gc-sections":"-Wl,--gc-sections,--no-relax",
-            "-T" + Path.Combine(root, "ports",arm?"arm-mps2":"riscue", "link.ld")];
+        string[] flags = z80
+            ? [..isa, "-std=c++20", "-ffreestanding", "-fno-builtin", "-fno-exceptions", "-fno-rtti",
+               "-ffunction-sections", "-fdata-sections"]
+            : [..isa, "-std=c++20",
+               "-ffreestanding", "-fno-builtin", "-fno-exceptions", "-fno-rtti", "-nostdlib",
+               "-ffunction-sections", "-fdata-sections",arm?"-Wl,--gc-sections":"-Wl,--gc-sections,--no-relax",
+               "-T" + linkScript];
+        string lldPath = z80
+            ? (Path.GetDirectoryName(cxx) is { Length: > 0 } dir ? Path.Combine(dir, "ld.lld") : "ld.lld")
+            : "";
         const string entry="extern \"C\" void _start() { for (;;) asm volatile(\"\" ::: \"memory\"); }";
         (string Name,string Source,string? Rejection)[] fixtures = [
             ("constant", "int value=3; "+entry,null),
@@ -139,9 +152,32 @@ internal static class Program
         foreach (var fixture in fixtures)
         {
             var source = Path.Combine(directory, fixture.Name + ".cpp");
+            var obj = Path.Combine(directory, fixture.Name + ".o");
             var elf = Path.Combine(directory, fixture.Name + ".elf");
-            await File.WriteAllTextAsync(source,arm?fixture.Source.Replace("_start","Reset_Handler",StringComparison.Ordinal):fixture.Source);
-            var compile = await Run(cxx, flags.Concat(fixture.Name=="stripped"?["-s",source,"-o",elf]:[source,"-o",elf]));
+            string content = arm
+                ? fixture.Source.Replace("_start","Reset_Handler",StringComparison.Ordinal)
+                : z80
+                    ? fixture.Source.Replace("_start","start",StringComparison.Ordinal)
+                    : fixture.Source;
+            await File.WriteAllTextAsync(source, content);
+            Result compile;
+            if (z80)
+            {
+                compile = await Run(cxx, flags.Concat(["-c", source, "-o", obj]));
+                if (compile.ExitCode == 0)
+                {
+                    var linkArgs = new List<string> { "-static", "--gc-sections", "-T", linkScript };
+                    if (fixture.Name == "stripped") linkArgs.Add("-s");
+                    linkArgs.Add(obj);
+                    linkArgs.Add("-o");
+                    linkArgs.Add(elf);
+                    compile = await Run(lldPath, linkArgs);
+                }
+            }
+            else
+            {
+                compile = await Run(cxx, flags.Concat(fixture.Name=="stripped"?["-s",source,"-o",elf]:[source,"-o",elf]));
+            }
             if (fixture.Rejection is not null)
             {
                 if (compile.ExitCode == 0 || !(compile.Output+compile.Error).Contains(fixture.Rejection, StringComparison.Ordinal))
@@ -172,8 +208,8 @@ internal static class Program
         if(HasDefinedSymbols("")||HasDefinedSymbols(" U memcpy\n U memset")||
            !HasDefinedSymbols("00000000 T Reset_Handler\n00000100 b storage"))
             throw new IOException("Defined-symbol presence boundary failed");
-        string[] rejected = ["0000 T malloc", "U free", "T operator new(unsigned long)",
-            "T operator delete[](void*)", "t _GLOBAL__sub_I_main", "t _GLOBAL__sub_I.00200_main", "t __cxx_global_var_init", "U __cxa_guard_acquire",
+        string[] rejected = ["0000 T malloc", "0000 T _malloc", "U free", "U _free", "T operator new(unsigned long)",
+            "T operator delete[](void*)", "t _GLOBAL__sub_I_main", "t _GLOBAL__sub_I.00200_main", "t __cxx_global_var_init", "U __cxa_guard_acquire", "U ___cxa_guard_acquire",
             "U _malloc_r","U _calloc_r","U _realloc_r","U _free_r","U _memalign_r","U _sbrk_r","U aligned_alloc","U memalign","U valloc","U pvalloc"];
         foreach (var symbol in rejected)
             if (Violations(symbol).Length != 1) throw new InvalidOperationException("Missed forbidden symbol: " + symbol);
