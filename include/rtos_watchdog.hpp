@@ -33,7 +33,7 @@ inline uint32_t crc32c(const void* data, size_t bytes, uint32_t seed = 0xFFFFFFF
 /// Retained-RAM crash record surviving warm watchdog resets.
 struct CrashRecord {
     uint32_t magic{};
-    uint32_t fault_code{};     // 1 = task watchdog timeout, 2 = kernel/stack fault
+    uint32_t fault_code{};     // 1=timeout, 2=kernel/stack fault, 3=window violation, 4=budget overrun
     uint32_t stalled_task_id{};
     Tick fault_tick{};
     Tick last_checkin_tick{};
@@ -60,6 +60,9 @@ struct CrashRecord {
 };
 
 using PetCallback = void (*)(void*);
+using TraceCallback = void (*)(void* ctx, uint16_t event_id, uint32_t arg);
+using RecoveryCallback = bool (*)(void* ctx, size_t task_id, const Thread* thread, uint8_t attempt);
+using FatalCallback = void (*)(void* ctx, uint32_t fault_code, uint32_t stalled_task, Tick now, Tick last_checkin);
 
 template<size_t MaxTasks>
 class Supervisor {
@@ -67,15 +70,32 @@ class Supervisor {
                   RTOS_DIAGNOSTIC(cpp26::format_range_error("Supervisor::MaxTasks", MaxTasks, size_t{1}, size_t{32})));
     struct Entry {
         Tick max_interval{};
+        Tick min_interval{};
         Tick last_checkin{};
+        const Thread* thread{};
+        const char* name{};
+        uint8_t max_restarts{};
+        uint8_t restart_count{};
         bool active{};
+        bool paused{};
+        bool window_violated{};
     };
     Entry tasks_[MaxTasks]{};
     PetCallback pet_{};
     void* pet_context_{};
     CrashRecord* retained_{};
+    Tick min_pet_interval_{};
+    Tick last_pet_{};
+    bool has_petted_{};
     bool tripped_{};
     size_t stalled_id_{};
+    uint32_t fault_code_{};
+    TraceCallback trace_cb_{};
+    void* trace_ctx_{};
+    RecoveryCallback recovery_cb_{};
+    void* recovery_ctx_{};
+    FatalCallback fatal_cb_{};
+    void* fatal_ctx_{};
 
 public:
     constexpr Supervisor() = default;
@@ -88,17 +108,57 @@ public:
         pet_ = pet_hw_wdt;
         pet_context_ = context;
         retained_ = retained_record;
+        min_pet_interval_ = 0u;
+        last_pet_ = 0u;
+        has_petted_ = false;
         tripped_ = false;
-        stalled_id_ = 0;
+        stalled_id_ = 0u;
+        fault_code_ = 0u;
         return true;
     }
 
-    bool register_task(size_t& task_id, Tick max_interval, Tick now) {
+    /// Enforce a minimum interval between consecutive hardware watchdog pets (for windowed WDTs such as DWWD).
+    bool set_pet_window(Tick min_pet_interval, Tick now) {
         ::rtos::detail::ServiceLock lock;
-        if (max_interval == 0 || max_interval > 0x7fffffffu) return false;
+        if (min_pet_interval > 0x7fffffffu) return false;
+        min_pet_interval_ = min_pet_interval;
+        last_pet_ = now;
+        has_petted_ = true;
+        return true;
+    }
+
+    void set_trace_hook(TraceCallback cb, void* ctx) {
+        ::rtos::detail::ServiceLock lock;
+        trace_cb_ = cb;
+        trace_ctx_ = ctx;
+    }
+
+    void set_recovery_hook(RecoveryCallback cb, void* ctx) {
+        ::rtos::detail::ServiceLock lock;
+        recovery_cb_ = cb;
+        recovery_ctx_ = ctx;
+    }
+
+    void set_fatal_hook(FatalCallback cb, void* ctx) {
+        ::rtos::detail::ServiceLock lock;
+        fatal_cb_ = cb;
+        fatal_ctx_ = ctx;
+    }
+
+    bool register_task(size_t& task_id, Tick max_interval, Tick now) {
+        return register_task(task_id, max_interval, now, 0u, nullptr, nullptr, 0u);
+    }
+
+    /// Register a task with optional windowed minimum interval, Thread binding, diagnostic name, and restart cap.
+    bool register_task(size_t& task_id, Tick max_interval, Tick now, Tick min_interval,
+                       const Thread* thread = nullptr, const char* name = nullptr,
+                       uint8_t max_restarts = 0u) {
+        ::rtos::detail::ServiceLock lock;
+        if (max_interval == 0u || max_interval > 0x7fffffffu || min_interval >= max_interval) return false;
         for (size_t i = 0; i < MaxTasks; ++i) {
             if (!tasks_[i].active) {
-                tasks_[i] = {max_interval, now, true};
+                tasks_[i] = {max_interval, min_interval, now, thread, name ? name : (thread ? thread->name : nullptr),
+                             max_restarts, 0u, true, false, false};
                 task_id = i;
                 return true;
             }
@@ -106,35 +166,107 @@ public:
         return false;
     }
 
-    bool checkin(size_t task_id, Tick now) {
+    bool unregister_task(size_t task_id) {
         ::rtos::detail::ServiceLock lock;
         if (task_id >= MaxTasks || !tasks_[task_id].active) return false;
-        if (Tick(now - tasks_[task_id].last_checkin) < 0x80000000u)
-            tasks_[task_id].last_checkin = now;
+        tasks_[task_id] = {};
         return true;
     }
 
-    /** @brief Pets HW watchdog iff every registered task checked in within budget.
-     * On timeout, withholds pet, writes a CRC-32C CrashRecord, and returns false.
+    bool pause_task(size_t task_id) {
+        ::rtos::detail::ServiceLock lock;
+        if (task_id >= MaxTasks || !tasks_[task_id].active) return false;
+        tasks_[task_id].paused = true;
+        tasks_[task_id].window_violated = false;
+        return true;
+    }
+
+    bool resume_task(size_t task_id, Tick now) {
+        ::rtos::detail::ServiceLock lock;
+        if (task_id >= MaxTasks || !tasks_[task_id].active) return false;
+        tasks_[task_id].paused = false;
+        tasks_[task_id].window_violated = false;
+        tasks_[task_id].last_checkin = now;
+        return true;
+    }
+
+    bool checkin(size_t task_id, Tick now) {
+        ::rtos::detail::ServiceLock lock;
+        if (task_id >= MaxTasks || !tasks_[task_id].active) return false;
+        auto& e = tasks_[task_id];
+        if (e.paused) {
+            e.paused = false;
+            e.window_violated = false;
+            e.last_checkin = now;
+            return true;
+        }
+        const Tick elapsed = static_cast<Tick>(now - e.last_checkin);
+        if (elapsed < 0x80000000u) {
+            if (e.min_interval > 0u && elapsed < e.min_interval) {
+                e.window_violated = true;
+                return false;
+            }
+            e.last_checkin = now;
+            e.window_violated = false;
+        }
+        return true;
+    }
+
+    /** @brief Pets HW watchdog iff every active, unpaused task checked in within its window.
+     * On timeout or window violation, attempts bounded recovery (if configured) before
+     * withholding the hardware pet, sealing CrashRecord, emitting trace/fatal hooks, and returning false.
      */
     bool evaluate(Tick now) {
         ::rtos::detail::ServiceLock lock;
         if (!pet_ || !retained_ || tripped_) return false;
         for (size_t i = 0; i < MaxTasks; ++i) {
-            if (!tasks_[i].active) continue;
-            const Tick elapsed = static_cast<Tick>(now - tasks_[i].last_checkin);
-            if (elapsed < 0x80000000u && elapsed > tasks_[i].max_interval) {
-                tripped_ = true;
-                stalled_id_ = i;
-                retained_->fault_code = 1u;
-                retained_->stalled_task_id = static_cast<uint32_t>(i);
-                retained_->fault_tick = now;
-                retained_->last_checkin_tick = tasks_[i].last_checkin;
-                retained_->seal();
-                return false;
+            auto& e = tasks_[i];
+            if (!e.active || e.paused) continue;
+            const Tick elapsed = static_cast<Tick>(now - e.last_checkin);
+            const bool timed_out = (elapsed < 0x80000000u && elapsed > e.max_interval);
+            if (!timed_out && !e.window_violated) continue;
+            const uint32_t code = timed_out ? 1u : 3u;
+            if (recovery_cb_ && e.restart_count < e.max_restarts) {
+                ++e.restart_count;
+                if (recovery_cb_(recovery_ctx_, i, e.thread, e.restart_count)) {
+                    e.last_checkin = now;
+                    e.window_violated = false;
+                    continue;
+                }
             }
+            tripped_ = true;
+            stalled_id_ = i;
+            fault_code_ = code;
+            retained_->fault_code = code;
+            retained_->stalled_task_id = static_cast<uint32_t>(i);
+            retained_->fault_tick = now;
+            retained_->last_checkin_tick = e.last_checkin;
+            retained_->seal();
+            if (trace_cb_) trace_cb_(trace_ctx_, 0x0007u, (code << 16) | static_cast<uint32_t>(i));
+            if (fatal_cb_) fatal_cb_(fatal_ctx_, code, static_cast<uint32_t>(i), now, e.last_checkin);
+            return false;
+        }
+        if (min_pet_interval_ > 0u && has_petted_) {
+            if (static_cast<Tick>(now - last_pet_) < min_pet_interval_) return true;
         }
         pet_(pet_context_);
+        last_pet_ = now;
+        has_petted_ = true;
+        return true;
+    }
+
+    bool reset_trip(Tick now) {
+        ::rtos::detail::ServiceLock lock;
+        tripped_ = false;
+        stalled_id_ = 0u;
+        fault_code_ = 0u;
+        for (size_t i = 0; i < MaxTasks; ++i) {
+            if (tasks_[i].active) {
+                tasks_[i].last_checkin = now;
+                tasks_[i].window_violated = false;
+                tasks_[i].restart_count = 0u;
+            }
+        }
         return true;
     }
 
@@ -145,6 +277,34 @@ public:
     size_t stalled_task() const {
         ::rtos::detail::ServiceLock lock;
         return stalled_id_;
+    }
+    uint32_t fault_code() const {
+        ::rtos::detail::ServiceLock lock;
+        return fault_code_;
+    }
+    uint32_t active_mask() const {
+        ::rtos::detail::ServiceLock lock;
+        uint32_t m = 0u;
+        for (size_t i = 0; i < MaxTasks; ++i) if (tasks_[i].active) m |= (1u << i);
+        return m;
+    }
+    uint32_t paused_mask() const {
+        ::rtos::detail::ServiceLock lock;
+        uint32_t m = 0u;
+        for (size_t i = 0; i < MaxTasks; ++i) if (tasks_[i].active && tasks_[i].paused) m |= (1u << i);
+        return m;
+    }
+    uint8_t restart_count(size_t task_id) const {
+        ::rtos::detail::ServiceLock lock;
+        return (task_id < MaxTasks && tasks_[task_id].active) ? tasks_[task_id].restart_count : 0u;
+    }
+    const char* task_name(size_t task_id) const {
+        ::rtos::detail::ServiceLock lock;
+        return (task_id < MaxTasks && tasks_[task_id].active) ? tasks_[task_id].name : nullptr;
+    }
+    const Thread* task_thread(size_t task_id) const {
+        ::rtos::detail::ServiceLock lock;
+        return (task_id < MaxTasks && tasks_[task_id].active) ? tasks_[task_id].thread : nullptr;
     }
 };
 

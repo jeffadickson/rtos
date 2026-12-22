@@ -119,6 +119,18 @@
       ]
     },
     {
+      "id": "hercules-rm57l",
+      "architecture": "armv7-r",
+      "cpu": "Dual-core Lockstep Cortex-R5F (RM57L843)",
+      "status": "cross-built",
+      "physicalCpuLimit": 1,
+      "firmwareReady": true,
+      "sources": [
+        "https://www.ti.com/product/RM57L843",
+        "https://www.ti.com/tool/LAUNCHXL2-RM57L"
+      ]
+    },
+    {
       "id": "vorago-va108xx",
       "architecture": "armv6-m",
       "cpu": "Cortex-M0",

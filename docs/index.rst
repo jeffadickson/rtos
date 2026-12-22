@@ -23,6 +23,7 @@ worst-case execution time, or hardware validation.
    pico2-w
    esp32-s3
    multicore-boards
+   hercules-rm57l
    ipc-stress
    host-memory
    evidence

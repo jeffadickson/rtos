@@ -130,6 +130,10 @@ rtos_host_test(trap_review_test NAME trap_review SYNC SOURCES tests/trap_review.
 target_include_directories(trap_review_test PRIVATE tests/port_model)
 target_compile_definitions(trap_review_test PRIVATE RTOS_TRACE=1 RTOS_STACK_WATERMARK=1
   RTOS_TICKLESS=1 RTOS_BUDGET_WATCHDOG=1)
+rtos_host_test(thread_watcher_test NAME thread_watcher SYNC SOURCES tests/thread_watcher_test.cpp src/sync.cpp src/mutex.cpp)
+target_include_directories(thread_watcher_test PRIVATE tests/port_model)
+target_compile_definitions(thread_watcher_test PRIVATE RTOS_BUDGET_WATCHDOG=1 RTOS_STARVATION_TICKS=16
+  RTOS_TRACE=1 RTOS_THREAD_POOL=1 RTOS_NOTIFY_SLOTS=4 RTOS_STACK_GUARD=1)
 rtos_host_test(rtos_gaps_test NAME rtos_gaps SYNC SOURCES tests/rtos_gaps.cpp LIBRARIES rtos_sync_model)
 rtos_host_test(tier1_flight_test NAME tier1_flight SYNC SOURCES tests/tier1_flight.cpp LIBRARIES rtos_sync_model)
 rtos_host_test(tier2_monitor_test NAME tier2_monitor SOURCES tests/tier2_monitor.cpp src/monitor.cpp LIBRARIES rtos_options)

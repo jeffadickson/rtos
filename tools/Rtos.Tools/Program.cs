@@ -121,9 +121,11 @@ internal static class Program
         bool rt1180m33=architecture=="imxrt1180-cm33";
         bool rt1180m7=architecture=="imxrt1180-cm7";
         bool am243r5=architecture=="am243x-r5f";
+        bool herculesRm57=architecture=="hercules-rm57l";
+        bool cortexR5Any=am243r5||herculesRm57;
         bool esp32p4=architecture=="esp32-p4-rv32";
         bool cortexM33Any=pico||mcxn947||rt1180m33;
-        bool armAny=arm||cortexM33Any||rt1180m7||am243r5;
+        bool armAny=arm||cortexM33Any||rt1180m7||cortexR5Any;
         bool esp32s3=architecture=="esp32-s3-lx7";
         bool z80Tang=architecture=="tang-nano-20k-z80";
         bool z80=architecture=="z80-sim"||z80Tang;
@@ -133,6 +135,7 @@ internal static class Program
             : rt1180m33 ? "imxrt1180-cm33"
             : rt1180m7 ? "imxrt1180-cm7"
             : am243r5 ? "am243x-r5f"
+            : herculesRm57 ? "hercules-rm57l"
             : esp32p4 ? "esp32-p4"
             : pico ? "pico2-w"
             : arm ? "arm-mps2"
@@ -152,7 +155,7 @@ internal static class Program
                         ? ["-mcpu=cortex-m33", "-mthumb", "-mfloat-abi=soft", "-fno-threadsafe-statics", "-fno-use-cxa-atexit", "-fno-unwind-tables", "-fno-asynchronous-unwind-tables"]
                         : rt1180m7
                             ? ["-mcpu=cortex-m7", "-mthumb", "-mfloat-abi=soft", "-fno-threadsafe-statics", "-fno-use-cxa-atexit", "-fno-unwind-tables", "-fno-asynchronous-unwind-tables"]
-                            : am243r5
+                            : cortexR5Any
                                 ? ["-mcpu=cortex-r5", "-marm", "-mfloat-abi=soft", "-fno-threadsafe-statics", "-fno-use-cxa-atexit", "-fno-unwind-tables", "-fno-asynchronous-unwind-tables"]
                                 : arm
                                     ? (isClang
@@ -189,7 +192,7 @@ internal static class Program
             var source = Path.Combine(directory, fixture.Name + ".cpp");
             var obj = Path.Combine(directory, fixture.Name + ".o");
             var elf = Path.Combine(directory, fixture.Name + ".elf");
-            string content = (armAny && !am243r5)
+            string content = (armAny && !cortexR5Any)
                 ? fixture.Source.Replace("_start","Reset_Handler",StringComparison.Ordinal)
                 : z80
                     ? fixture.Source.Replace("_start","start",StringComparison.Ordinal)

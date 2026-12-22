@@ -60,7 +60,7 @@ internal static class Program
         if(c.Targets.Select(t=>t.Id).Distinct().Count()!=c.Targets.Length||c.Profiles.Select(p=>p.Id).Distinct().Count()!=c.Profiles.Length) throw new InvalidDataException("Duplicate identity.");
         foreach(var t in c.Targets)
             if(!Id(t.Id)||t.PhysicalCpuLimit is <1 or >64||t.Status is not("planned" or "provisional" or "cross-built" or "simulation-bringup")||
-               t.FirmwareReady!=((t.Id is "riscue" or "tang-nano-20k-z80" or "pico2-w-rp2350" or "esp32-s3-lx7" or "frdm-mcxn947" or "imxrt1180-cm33" or "imxrt1180-cm7" or "am243x-r5f" or "esp32-p4-rv32"&&t.Status=="cross-built")||(t.Id is "qemu-mps2-m3" or "z80-sim"&&t.Status=="simulation-bringup")))
+               t.FirmwareReady!=((t.Id is "riscue" or "tang-nano-20k-z80" or "pico2-w-rp2350" or "esp32-s3-lx7" or "frdm-mcxn947" or "imxrt1180-cm33" or "imxrt1180-cm7" or "am243x-r5f" or "esp32-p4-rv32" or "hercules-rm57l"&&t.Status=="cross-built")||(t.Id is "qemu-mps2-m3" or "z80-sim"&&t.Status=="simulation-bringup")))
                 throw new InvalidDataException("Invalid target/readiness.");
         foreach(var p in c.Profiles)
         {
@@ -117,7 +117,7 @@ internal static class Program
             if(!smpOut.Contains("set(RTOS_CPU_COUNT 2")||!smpOut.Contains("set(RTOS_MULTIPROCESSING smp"))
                 throw new InvalidOperationException(smpId+" SMP flags missing.");
         }
-        foreach(var upId in new[]{"imxrt1180-cm33","imxrt1180-cm7"})
+        foreach(var upId in new[]{"imxrt1180-cm33","imxrt1180-cm7","hercules-rm57l"})
         {
             var board=c.Targets.Single(x=>x.Id==upId);
             Reject(()=>Render(board,p,2,"smp"));

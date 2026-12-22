@@ -124,10 +124,21 @@ struct Lock {
     ~Lock() { release(); rtos::port::restore_interrupts(previous); }
 };
 
-[[noreturn]] void stop() {
-    if (local().hooks.fatal) local().hooks.fatal(registry().now, rtos::cpu_id());
+void emit(uint16_t event, uint32_t arg);
+[[noreturn]] void stop(rtos::FaultKind kind, uint32_t cause = 0u, const rtos::Thread* culprit = nullptr) {
+    rtos::FaultReport report{registry().now, rtos::cpu_id(), kind, UINT32_MAX, cause, nullptr};
+    if (culprit) {
+        const int idx = registry().index_of(*culprit);
+        if (idx >= 0) report.thread_slot = static_cast<uint32_t>(idx);
+        report.thread_name = culprit->name;
+    }
+    emit(rtos::trace::ev_watchdog_fault,
+         (static_cast<uint32_t>(kind) << 24) | (report.thread_slot & 0x00FFFFFFu));
+    if (local().hooks.fatal_report) local().hooks.fatal_report(report);
+    if (local().hooks.fatal) local().hooks.fatal(report.tick, report.cpu);
     rtos::port::halt();
 }
+[[noreturn]] void stop() { stop(rtos::FaultKind::kernel_invariant); }
 void emit(uint16_t event, uint32_t arg) {
 #if RTOS_TRACE
     if (local().hooks.event) local().hooks.event(time_now(), event, rtos::cpu_id(), arg);
@@ -264,6 +275,10 @@ void check_budget_watchdog(rtos::Thread* thread) {
 #if RTOS_HW_SCHED
         sync_hw_slot(*thread);
 #endif
+        const int slot = registry().index_of(*thread);
+        emit(rtos::trace::ev_watchdog_fault,
+             (static_cast<uint32_t>(rtos::FaultKind::budget_overrun) << 24) |
+             (static_cast<uint32_t>(slot >= 0 ? slot : 0x00FFFFFF) & 0x00FFFFFFu));
         if (registry().budget_fault_hook) registry().budget_fault_hook(*thread, used);
     }
 }
@@ -361,6 +376,24 @@ bool recycle(Thread& t, Entry e, void* argument, uint8_t priority, const char* n
     if (!owner) t.budget_cycles = budget;
 #endif
     return true;
+}
+
+bool set_pool_execution_budget(Thread& t, uint64_t max_slice_cycles) {
+#if RTOS_BUDGET_WATCHDOG
+    t.budget_cycles = max_slice_cycles;
+    t.slice_cycles = 0;
+#if RTOS_HW_SCHED
+    const uint32_t hw_budget = max_slice_cycles > UINT32_MAX
+                                   ? UINT32_MAX
+                                   : static_cast<uint32_t>(max_slice_cycles);
+    hw_driver.set_budget(t.hw_slot, hw_budget);
+#endif
+    return true;
+#else
+    (void)t;
+    (void)max_slice_cycles;
+    return false;
+#endif
 }
 }
 Result restart(Thread& t) {
@@ -1050,7 +1083,7 @@ extern "C" uint32_t* rtos_trap(uint32_t* frame, uint32_t cause) {
         }
 #endif
         if (frame) local().current->context = frame;
-        if (!guard_ok(*local().current)) stop();
+        if (!guard_ok(*local().current)) stop(rtos::FaultKind::stack_guard, cause, local().current);
     }
     const bool explicit_yield = local().yield_requested;
     local().yield_requested = false;
@@ -1084,6 +1117,9 @@ extern "C" uint32_t* rtos_trap(uint32_t* frame, uint32_t cause) {
     }
 #endif
     const bool interrupt = !rtos::port::is_yield(cause);
+#if RTOS_METRICS || RTOS_BUDGET_WATCHDOG
+    bool accounted = false;
+#endif
     if (interrupt) emit(rtos::trace::ev_irq_enter, cause);
     if (!interrupt) {
         if (local().current && frame) {
@@ -1096,7 +1132,7 @@ extern "C" uint32_t* rtos_trap(uint32_t* frame, uint32_t cause) {
         if (local().tickless_armed) {
             const auto now = time_now();
             const auto elapsed = rtos::detail::elapsed_ticks(now, local().deadline, local().period);
-            if (elapsed > 0x7fffffffu) stop();
+            if (elapsed > 0x7fffffffu) stop(rtos::FaultKind::clock_overrun, cause, local().current);
             if (elapsed > 0) {
                 local().deadline += elapsed * local().period;
                 registry().advance(static_cast<rtos::Tick>(elapsed));
@@ -1113,7 +1149,7 @@ extern "C" uint32_t* rtos_trap(uint32_t* frame, uint32_t cause) {
         const auto now = time_now();
         const auto elapsed = rtos::detail::elapsed_ticks(now, local().deadline, local().period);
         // Fail closed if masking exceeded the wrap-safe sleep comparison horizon.
-        if (elapsed > 0x7fffffffu) stop();
+        if (elapsed > 0x7fffffffu) stop(rtos::FaultKind::clock_overrun, cause, local().current);
 #if defined(RTOS_ARM_STRESS_WITNESS) && RTOS_ARM_STRESS_WITNESS
         rtos_arm_stress_tick(frame, elapsed);
 #endif
@@ -1124,7 +1160,7 @@ extern "C" uint32_t* rtos_trap(uint32_t* frame, uint32_t cause) {
 #if RTOS_SMP
         // Per-CPU preemption timers share one logical timebase.
         const auto global_ticks = rtos::detail::elapsed_ticks(now, shared_deadline, local().period);
-        if (global_ticks > 0x7fffffffu) stop();
+        if (global_ticks > 0x7fffffffu) stop(rtos::FaultKind::clock_overrun, cause, local().current);
         shared_deadline += global_ticks * local().period;
         if (global_ticks) registry().advance(static_cast<rtos::Tick>(global_ticks));
 #else
@@ -1141,7 +1177,7 @@ extern "C" uint32_t* rtos_trap(uint32_t* frame, uint32_t cause) {
         if (local().tickless_armed) {
             const auto now = time_now();
             const auto elapsed = rtos::detail::elapsed_ticks(now, local().deadline, local().period);
-            if (elapsed > 0x7fffffffu) stop();
+            if (elapsed > 0x7fffffffu) stop(rtos::FaultKind::clock_overrun, cause, local().current);
             if (elapsed > 0) {
                 local().deadline += elapsed * local().period;
                 registry().advance(static_cast<rtos::Tick>(elapsed));
@@ -1156,26 +1192,34 @@ extern "C" uint32_t* rtos_trap(uint32_t* frame, uint32_t cause) {
         const unsigned line = cause & 4095u;
 #elif RTOS_IRQ_LINES > 1
         auto& c = local().controller;
-        if (!c.claim) stop();
+        if (!c.claim) stop(rtos::FaultKind::irq_fault, cause, local().current);
         const unsigned line = c.claim(c.device);
         if (line) { // A controller may withdraw the interrupt before the claim.
 #else
         const unsigned line = 0;
 #endif
-        if (line >= irq_count || !local().irq[line].handler) stop();
+        if (line >= irq_count || !local().irq[line].handler) stop(rtos::FaultKind::irq_fault, cause, local().current);
+#if RTOS_METRICS || RTOS_BUDGET_WATCHDOG
+        account(time_now());
+#endif
         local().irq[line].handler(local().irq[line].context);
 #if RTOS_IRQ_LINES > 1 && !RTOS_CLIC_BASE && !defined(RTOS_NVIC_LINES)
         c.complete(c.device,line);
         }
 #endif
+#if RTOS_METRICS || RTOS_BUDGET_WATCHDOG
+        // Exclude peripheral ISR execution time from the interrupted thread's slice and runtime.
+        local().last_account = time_now();
+        accounted = true;
+#endif
         rotate = false;
     } else {
-        stop();
+        stop(rtos::FaultKind::unhandled_trap, cause, local().current);
     }
 
 #if RTOS_METRICS || RTOS_BUDGET_WATCHDOG
     // Account trap work to the interrupted thread; restore/entry overhead belongs to the next.
-    account(time_now());
+    if (!accounted) account(time_now());
 #endif
 #if RTOS_BUDGET_WATCHDOG
     check_budget_watchdog(local().current);
@@ -1220,6 +1264,11 @@ extern "C" uint32_t* rtos_trap(uint32_t* frame, uint32_t cause) {
 #endif
                 const bool first_fault = t.state != rtos::State::quarantined;
                 t.state = rtos::State::quarantined;
+                if (first_fault) {
+                    emit(rtos::trace::ev_watchdog_fault,
+                         (static_cast<uint32_t>(rtos::FaultKind::budget_overrun) << 24) |
+                         (i & 0x00FFFFFFu));
+                }
                 if (first_fault && registry().budget_fault_hook)
                     registry().budget_fault_hook(t, hw_driver.read(rtos::hw_sched::thread_offset(
                         t.hw_slot, rtos::hw_sched::kThrSliceUsed)));
@@ -1272,14 +1321,18 @@ extern "C" uint32_t* rtos_trap(uint32_t* frame, uint32_t cause) {
 #endif
 #endif
     if (!next) next = &local().idle_thread;
-    if (!guard_ok(*next)) stop();
+    if (!guard_ok(*next)) stop(rtos::FaultKind::stack_guard, cause, next);
 #if RTOS_STARVATION_TICKS
     registry().observe_waits(next, [](unsigned slot) {
         emit(rtos::trace::ev_starvation,slot);
     });
 #endif
 #if RTOS_BUDGET_WATCHDOG
-    if (next != local().current && local().current) local().current->slice_cycles = 0;
+    // Reset only on voluntary yield/sleep/block; preserve across involuntary preemption.
+    if (local().current &&
+        (explicit_yield || (next != local().current && local().current->state != rtos::State::ready))) {
+        local().current->slice_cycles = 0;
+    }
 #endif
 #if RTOS_METRICS
     ++next->dispatches;

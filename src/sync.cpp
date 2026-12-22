@@ -49,6 +49,9 @@ Result WaitQueue::wait(Tick timeout, void* data, uint32_t mask, uint8_t flags) {
     t->wait.result = Result::busy;
     t->wake = synchronization_now() + timeout;
     t->state = State::blocked;
+#if RTOS_BUDGET_WATCHDOG
+    t->slice_cycles = 0;
+#endif
     if (last_) {
         last_->wait.next = t;
     } else {

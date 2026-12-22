@@ -167,10 +167,30 @@ public:
     bool acquired() const { return owner_ != nullptr; }
 };
 #endif
+/// Classification of fatal kernel traps reported through KernelHooks::fatal_report.
+enum class FaultKind : uint8_t {
+    none = 0,
+    stack_guard = 1,
+    budget_overrun = 2,
+    unhandled_trap = 3,
+    clock_overrun = 4,
+    irq_fault = 5,
+    kernel_invariant = 6
+};
+/// Diagnostic record captured by the kernel immediately before halting.
+struct FaultReport {
+    Tick tick{};
+    unsigned cpu{};
+    FaultKind kind{FaultKind::none};
+    uint32_t thread_slot{UINT32_MAX};
+    uint32_t cause{};
+    const char* thread_name{};
+};
 /// Hooks run serialized in trap context. No blocking, re-entry or allocation.
 struct KernelHooks {
     void (*event)(uint64_t cycles, uint16_t event_id, unsigned cpu, uint32_t argument){};
     void (*fatal)(Tick now, unsigned cpu){};
+    void (*fatal_report)(const FaultReport& report){};
 };
 bool register_hooks(KernelHooks hooks);
 #if RTOS_SYNC

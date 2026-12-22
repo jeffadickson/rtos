@@ -10,6 +10,7 @@ bool reserve_pool(const void* owner, size_t extent, Thread* threads, unsigned co
                   void* storage, size_t stride, size_t bytes);
 /// Caller holds Critical. Repaint and publish only after the old frame is inactive.
 bool recycle(Thread&, Entry, void*, uint8_t, const char*);
+bool set_pool_execution_budget(Thread&, uint64_t max_slice_cycles);
 Result pool_notify(Thread&, unsigned, uint32_t, NotifyAction, bool&);
 }
 
@@ -86,6 +87,15 @@ public:
         Mutex::priority_changed(t);
         lock.changed();
         return Result::ok;
+    }
+    /// Configure the per-incarnation continuous execution budget (WCET watchdog).
+    Result set_execution_budget(Handle h, uint64_t max_slice_cycles) {
+        detail::Critical lock;
+        if (!detail::calling_thread()) return Result::context;
+        if (!valid(h)) return Result::invalid;
+        auto& t = slots_[h.slot];
+        if (t.state == State::finished || t.state == State::quarantined) return Result::invalid;
+        return detail::set_pool_execution_budget(t, max_slice_cycles) ? Result::ok : Result::invalid;
     }
     /// Snapshot state without leaking a mutable control block reference.
     Result status(Handle h, State& out) const {

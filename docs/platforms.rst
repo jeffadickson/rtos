@@ -122,6 +122,13 @@ No ARM or MicroBlaze assembly is substituted with RISC-V instructions.
        16 MHz ``SYSTIMER``, ``HP_SYS`` IPIs, ``0xE9`` chip-ID ``0x0012`` packer,
        and zero-heap ESP-Hosted ESP32-C6 Wi-Fi 6 / BLE 5.4 bridge. See
        :doc:`multicore-boards`.
+   * - hercules-rm57l
+     - Lockstep Cortex-R5F (RM57L843)
+     - TI Hercules ``LAUNCHXL2-RM57L`` little-endian lockstep port with
+       cold-only SRAM ECC auto-init (preserving ``.retained``), CP15 PMSAv7 MPU
+       stack guard, 1 MHz ``RTI`` tickless timer, windowed ``DWWD`` watchdog
+       wired to the hardened ``Supervisor``, ``VIM``, ``SCI1``, and ``EMAC``
+       hooks. See :doc:`hercules-rm57l`.
    * - vorago-va108xx
      - Cortex-M0
      - Provisional interpretation of "virago". PendSV/SVC, NVIC, timer,
