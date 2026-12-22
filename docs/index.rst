@@ -24,6 +24,7 @@ worst-case execution time, or hardware validation.
    esp32-s3
    multicore-boards
    hercules-rm57l
+   threadx-ecosystem
    ipc-stress
    host-memory
    evidence

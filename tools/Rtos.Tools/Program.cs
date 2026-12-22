@@ -31,6 +31,10 @@ internal static class Program
                     return Uf2Builder.Run(options);
                 case "esp-image":
                     return EspImageBuilder.Run(options);
+                case "tracex-convert":
+                    return TraceXTool.ConvertCommand(options);
+                case "tracex-inspect":
+                    return TraceXTool.InspectCommand(options);
                 case "static-contract":
                     await CheckContract(Required(options, "cxx"), Required(options, "nm"),
                         Required(options, "source-root"), Required(options, "build-dir"),
@@ -40,6 +44,7 @@ internal static class Program
                     IoSoak.Check();
                     Uf2Builder.Check();
                     EspImageBuilder.Check();
+                    TraceXTool.Check();
                     SelfTest();
                     return 0;
                 default: throw new ArgumentException($"Unknown command: {args[0]}");

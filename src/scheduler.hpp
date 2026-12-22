@@ -155,7 +155,27 @@ struct Scheduler {
         }
     }
 #endif
-    Thread* pick(Thread* previous = nullptr, bool rotate = true, unsigned cpu = 0) {
+    static uint8_t threshold(const Thread& t) {
+        const uint8_t eff = priority(t);
+        return t.preemption_threshold > eff ? t.preemption_threshold : eff;
+    }
+    Thread* pick(Thread* previous = nullptr, bool rotate = true, unsigned cpu = 0,
+                 bool honor_threshold = true) {
+        if (honor_threshold && previous && available(*previous, cpu) && contains(*previous)) {
+            const uint8_t ceiling = threshold(*previous);
+            if (ceiling > priority(*previous)) {
+                bool higher = false;
+                for (unsigned i = 0; i < count; ++i) {
+                    if (available(*threads[i], cpu) && priority(*threads[i]) > ceiling) {
+                        higher = true;
+                        break;
+                    }
+                }
+                if (!higher) return previous;
+                // Do not rotate a threshold-protected thread when preempted by a strictly higher thread.
+                rotate = false;
+            }
+        }
         if (!rotate && previous && available(*previous, cpu) && contains(*previous)) {
             bool higher = false;
             for (unsigned i=0; i<count; ++i) {

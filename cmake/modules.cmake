@@ -60,3 +60,5 @@ if(RTOS_ELF_LOADER)
   endif()
   add_library(nexrt::elf_loader ALIAS rtos_elf_loader)
 endif()
+
+include(${CMAKE_SOURCE_DIR}/cmake/threadx-libraries.cmake)

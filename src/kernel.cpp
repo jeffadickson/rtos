@@ -222,6 +222,7 @@ void initialize(rtos::Thread& t, rtos::Entry e, void* arg, uint8_t priority,
     t.entry = e;
     t.argument = arg;
     t.priority = priority;
+    t.preemption_threshold = priority;
     t.state = rtos::State::ready;
 #if RTOS_SYNC
     t.effective_priority = priority;
@@ -883,7 +884,11 @@ bool set_priority(Thread& t, uint8_t priority) {
     if (!registry().contains(t) || t.state == State::finished || t.state == State::quarantined) {
         return false;
     }
+    const uint8_t old_priority = t.priority;
     t.priority = priority;
+    if (t.preemption_threshold <= old_priority || t.preemption_threshold < priority) {
+        t.preemption_threshold = priority;
+    }
 #if RTOS_SYNC
     Mutex::priority_changed(t);
 #endif
@@ -892,6 +897,58 @@ bool set_priority(Thread& t, uint8_t priority) {
 #endif
     if (local().running) port::reschedule();
     return true;
+}
+
+bool set_preemption_threshold(Thread& t, uint8_t threshold, uint8_t* old_threshold) {
+    bool should_reschedule = false;
+    {
+        Lock lock;
+        if (!registry().contains(t) || t.state == State::finished || t.state == State::quarantined) {
+            return false;
+        }
+        if (threshold < t.priority) {
+            return false;
+        }
+        const uint8_t prev = t.preemption_threshold;
+        if (old_threshold) *old_threshold = prev;
+        t.preemption_threshold = threshold;
+        const int slot = registry().index_of(t);
+        if (slot >= 0) {
+            emit(trace::ev_preempt_threshold,
+                 ((static_cast<uint32_t>(slot) & 0xFFFFu) << 16) |
+                 (static_cast<uint32_t>(prev) << 8) | threshold);
+        }
+        should_reschedule = local().running && threshold < prev;
+    }
+    if (should_reschedule) port::reschedule();
+    return true;
+}
+
+bool set_preemption_threshold(uint8_t threshold, uint8_t* old_threshold) {
+    Thread* self = nullptr;
+    {
+        Lock lock;
+        if (!local().running || !local().current || local().current == &local().idle_thread) return false;
+#if RTOS_SYNC
+        if (local().handling_interrupt) return false;
+#endif
+        self = local().current;
+    }
+    return set_preemption_threshold(*self, threshold, old_threshold);
+}
+
+uint8_t preemption_threshold(const Thread& t) {
+    Lock lock;
+    if (!registry().contains(t)) return 0u;
+    return t.preemption_threshold;
+}
+
+PreemptionThresholdGuard::PreemptionThresholdGuard(uint8_t threshold) {
+    active_ = set_preemption_threshold(threshold, &previous_);
+}
+
+PreemptionThresholdGuard::~PreemptionThresholdGuard() {
+    if (active_) (void)set_preemption_threshold(previous_, nullptr);
 }
 
 SystemInfo snapshot(ThreadInfo* output, size_t capacity) {
@@ -927,6 +984,7 @@ SystemInfo snapshot(ThreadInfo* output, size_t capacity) {
         row.state = t.state;
         row.priority = t.priority;
         row.effective_priority = detail::Scheduler::priority(t);
+        row.preemption_threshold = t.preemption_threshold;
 #if RTOS_SMP
         row.current = t.dispatched;
 #else
@@ -1311,7 +1369,7 @@ extern "C" uint32_t* rtos_trap(uint32_t* frame, uint32_t cause) {
         local().current->state == rtos::State::ready) next = local().current;
     else
 #endif
-        next = registry().pick(local().current, rotate, rtos::cpu_id());
+        next = registry().pick(local().current, rotate, rtos::cpu_id(), !explicit_yield);
 #if RTOS_SMP
     // Only the owner may relinquish its saved frame. The ordinary peer
     // wake below publishes the mobile winner after reserving its substitute.

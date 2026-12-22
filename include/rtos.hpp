@@ -68,6 +68,8 @@ struct Thread {
 #endif
     /// Base priority: larger numbers win. Effective priority includes donations.
     uint8_t priority{};
+    /// Preemption-Threshold ceiling (>= priority). Threads with priority <= ceiling cannot preempt.
+    uint8_t preemption_threshold{};
 #if RTOS_SYNC && !RTOS_HW_SCHED
     uint8_t preempt_depth{}; // Remains local to this thread across IRQs.
 #endif
@@ -245,6 +247,27 @@ uint64_t timer_cycles();
 [[noreturn]] void exit();
 // Boot-registered threads only; reconsiders priorities immediately without rotating peers.
 bool set_priority(Thread&, uint8_t priority);
+/** @brief Configure a thread's ThreadX-style Preemption-Threshold ceiling (>= base priority).
+ * Threads with effective priority <= threshold cannot preempt this thread on ticks or IRQs.
+ * Explicit yield(), sleep(), and blocking waits still surrender the CPU.
+ */
+bool set_preemption_threshold(Thread& thread, uint8_t threshold, uint8_t* old_threshold = nullptr);
+/** @brief Configure the calling thread's Preemption-Threshold ceiling. */
+bool set_preemption_threshold(uint8_t threshold, uint8_t* old_threshold = nullptr);
+/** @brief Read a thread's configured Preemption-Threshold ceiling (zero if unregistered). */
+uint8_t preemption_threshold(const Thread& thread);
+/// RAII scope that raises the calling thread's preemption threshold and restores it on exit.
+class PreemptionThresholdGuard {
+    uint8_t previous_{};
+    bool active_{};
+public:
+    explicit PreemptionThresholdGuard(uint8_t threshold);
+    ~PreemptionThresholdGuard();
+    PreemptionThresholdGuard(const PreemptionThresholdGuard&) = delete;
+    PreemptionThresholdGuard& operator=(const PreemptionThresholdGuard&) = delete;
+    bool active() const { return active_; }
+    uint8_t previous() const { return previous_; }
+};
 struct ThreadInfo {
     /// Borrowed identities and names remain valid for the kernel lifetime.
     const Thread* id{};
@@ -264,6 +287,7 @@ struct ThreadInfo {
     bool current{}, idle{}, guard_ok{};
     size_t stack_bytes{};
     uint64_t runtime_cycles{}, dispatches{};
+    uint8_t preemption_threshold{};
 };
 struct SystemInfo {
     Tick ticks{};

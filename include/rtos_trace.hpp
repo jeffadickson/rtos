@@ -28,6 +28,7 @@ enum EventId : uint16_t {
     ev_elf_load         = 0x000Bu,
     ev_idle             = 0x000Cu,
     ev_starvation       = 0x000Du, ///< Ready wait reached threshold. Argument is registry slot.
+    ev_preempt_threshold = 0x000Eu, ///< Thread preemption threshold changed. Argument packs slot and threshold.
     ev_user_base        = 0x0100u,
 };
 
