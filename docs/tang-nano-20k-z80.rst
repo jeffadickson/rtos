@@ -130,22 +130,28 @@ Preset ``tang20k-z80-hwtest`` builds ``examples/z80_tang20k.cpp`` with
 ``RTOS_MAX_THREADS=8`` and ``RTOS_LOGGING=ON`` (9 threads total including idle),
 streaming output through NexRT's zero-heap queued ``rtos::Logger::printf``
 drained by a priority-6 UART worker thread. Each round checks ``.data``
-ROM-to-RAM copy (first boot), ROM write protection, external IRQ line 0 software
-pend/ack, callee ``IX`` and live IRQ register/shadow canaries (positive and
-negative probes), ``PreemptLock``, ``AtomicU32``, priority inheritance under an
-active medium-priority CPU hog, contended 2-producer/1-consumer FIFO + mutex IPC,
-32-round ``ping``/``pong`` semaphore handoff, direct thread notifications,
-concurrent worker logging, 64-bit timer monotonicity, logger integrity, and
-stack guards/watermarks across all 9 threads.
+ROM-to-RAM copy (first boot), ROM write protection, 8 external IRQ line 0
+software pend/ack pulses, callee ``IX`` and live IRQ register/shadow canaries
+(positive and 3 negative probes), ``PreemptLock``, ``AtomicU32``, 4 repeated
+priority-inheritance bursts under an active medium-priority CPU hog, contended
+2-producer/1-consumer FIFO (320 messages/round) + mutex-protected 256-byte
+XOR-verified shared buffer, mid-flight ``rtos::set_priority()`` rotation between
+``prod0`` and ``prod1``, 96-round ``ping``/``pong`` semaphore handoff, 8
+multi-mode direct notifications (``overwrite``, ``set_bits``, ``increment``),
+concurrent worker logging, 64-bit timer monotonicity, logger integrity,
+integer (zero-float) CPU usage percentages (cumulative, window/round, and
+per-thread), and stack guards/watermarks across all 9 threads.
 
 After printing ``TANG20K_Z80_PASS`` and lighting LED3, it enters continuous
-soak mode (printing compact ``[SOAK #N]`` lines and a full 9-thread snapshot
-every 5 rounds) with USB-UART commands:
+soak mode (250 ms cadence, printing compact ``[SOAK #N]`` lines with round and
+cumulative CPU% and a full 9-thread snapshot every 5 rounds) with USB-UART
+commands (consuming observed IRQ bits via ``EventClear::yes`` so keystrokes and
+button presses never latch and starve soak):
 
 * ``p``: pause or resume continuous soak mode (``SOAK=PAUSED`` / ``SOAK=RUNNING``).
 * ``r`` (or pressing **S2** on Tang Nano 20K / **S1** on Tang Primer 20K Dock):
   re-run the full verbose suite (prints ``TANG20K_Z80_RERUN_PASS``).
-* ``s``: print live ``rtos::snapshot()`` metrics, logger stats, and stack watermarks.
+* ``s``: print live ``rtos::snapshot()`` metrics, CPU usage, logger stats, and stack watermarks.
 * ``l``: toggle user LED bit 0 (LED2).
 * ``h`` or ``?``: show command help.
 

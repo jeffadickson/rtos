@@ -4,13 +4,16 @@
  * Runs strictly with boot-static storage inside 48 KiB ROM + 16 KiB RAM over
  * the onboard 115200 8N1 USB-UART (ports 0x00/0x02) using NexRT's zero-heap
  * queued rtos::Logger::printf drained by a dedicated high-priority thread.
- * Verifies .data copy, ROM write protection, external IRQ fan-in, callee and
- * live IRQ register/shadow canaries (positive and negative probes), PreemptLock,
- * AtomicU32, priority inheritance under an active medium-priority CPU hog,
- * contended multi-producer FIFO + mutex IPC, semaphore ping-pong, direct
- * thread notifications, concurrent worker logging, 64-bit timer monotonicity,
- * and stack guards/watermarks across 9 threads (8 app + idle), then loops in
- * continuous soak mode with interactive UART/button controls.
+ * Verifies .data copy, ROM write protection, multi-pulse external IRQ fan-in,
+ * callee and live IRQ register/shadow canaries (positive and negative probes),
+ * PreemptLock, AtomicU32, repeated priority-inheritance bursts under an active
+ * medium-priority CPU hog, mutex-protected 256-byte shared buffer integrity,
+ * contended multi-producer FIFO IPC with mid-flight dynamic set_priority()
+ * rotation, 96-round semaphore ping-pong, multi-mode direct notifications,
+ * concurrent worker logging, 64-bit timer monotonicity, integer CPU usage
+ * percentages (cumulative, window, and per-thread), and stack guards/watermarks
+ * across 9 threads (8 app + idle), then loops continuously in soak mode with
+ * interactive UART/button controls (using EventClear::yes to prevent sticky IRQs).
  */
 #include "rtos_ipc.hpp"
 #include <stdarg.h>
@@ -59,8 +62,14 @@ constexpr uint32_t kAllPhaseBits = kPhasePiLocked | kPhasePiLowDone | kPhasePiHi
                                    kPhaseHogDone | kPhaseProd0Done | kPhaseProd1Done |
                                    kPhaseConsDone;
 
-constexpr uint32_t kFifoPerProd = 48u;
-constexpr uint32_t kTokenRounds = 32u;
+constexpr uint32_t kFifoPerProd = 160u;
+constexpr uint32_t kTokenRounds = 96u;
+constexpr unsigned kPiBursts = 4u;
+constexpr unsigned kIrqPulses = 8u;
+constexpr unsigned kNotifyRounds = 8u;
+constexpr size_t kSharedBufBytes = 256u;
+constexpr rtos::Tick kSoakWaitTicks = 25u;
+
 constexpr uint32_t kDataMagic = 0xA55A1234u;
 constexpr uint32_t kDataMutated = 0x5AA54321u;
 constexpr size_t kCoordStackBytes = 1024u;
@@ -97,6 +106,7 @@ static rtos::Semaphore hog_go(0u, 1u);
 static rtos::Semaphore prod0_go(0u, 1u);
 static rtos::Semaphore prod1_go(0u, 1u);
 static rtos::Semaphore cons_go(0u, 1u);
+static rtos::Semaphore note_ack(0u, 1u);
 static rtos::Semaphore ping(1u, 1u);
 static rtos::Semaphore pong(0u, 1u);
 static rtos::EventFlags phase;
@@ -104,6 +114,10 @@ static rtos::EventFlags irq_events;
 static rtos::AtomicU32 stop_hog;
 static rtos::AtomicU32 hog_iters;
 static rtos::AtomicU32 atomic_ops;
+
+static uint8_t shared_buf[kSharedBufBytes];
+static uint8_t shared_buf_xor{};
+static volatile uint32_t buf_checks{};
 
 static volatile uint32_t pi_donated{};
 static volatile uint32_t pi_req_ts{};
@@ -118,8 +132,35 @@ static volatile uint32_t total_irqs{};
 static uint32_t run_count{};
 static uint32_t total_msgs{};
 static uint32_t total_tokens{};
+static uint32_t total_buf_checks{};
+static uint32_t total_pi_bursts{};
+static uint64_t prev_snap_elapsed{};
+static uint64_t prev_snap_idle{};
+static uint64_t prev_round_elapsed{};
+static uint64_t prev_round_idle{};
+static uint16_t last_round_cpu_pm{};
+static uint16_t last_tot_cpu_pm{};
 static bool soak_enabled = true;
 static uint8_t led_state{};
+
+// Integer permille (0..1000) without floating-point or 64-bit division helpers.
+uint16_t permille_u64(uint64_t num, uint64_t den) {
+    if (den == 0u) return 0u;
+    if (num > den) num = den;
+    while (den > 0x3FFFFFu) {
+        num >>= 1u;
+        den >>= 1u;
+    }
+    const uint32_t d = static_cast<uint32_t>(den);
+    return static_cast<uint16_t>((static_cast<uint32_t>(num) * 1000u + (d >> 1u)) / d);
+}
+
+uint64_t find_idle_cycles(const rtos::ThreadInfo* list, size_t count) {
+    for (size_t i = 0u; i < count; ++i) {
+        if (list[i].idle) return list[i].runtime_cycles;
+    }
+    return 0u;
+}
 
 // Raw polled UART output reserved strictly for fatal error reporting.
 void raw_put_char(char ch) {
@@ -309,11 +350,27 @@ void producer(void* tag) {
         wait_sem(go, "prod go");
         uint32_t h = 0x13579BDFu + run_count * 17u + id;
         for (uint32_t seq = 1u; seq <= kFifoPerProd; ++seq) {
+            if (id == 0u && seq == kFifoPerProd / 2u) {
+                check(rtos::set_priority(threads[5], 3u) && rtos::set_priority(threads[6], 2u),
+                      "prio rot hi");
+            } else if (id == 0u && seq == (kFifoPerProd * 3u) / 4u) {
+                check(rtos::set_priority(threads[5], 2u) && rtos::set_priority(threads[6], 3u),
+                      "prio rot lo");
+            }
             h = hash_step(h, seq, id);
             {
                 rtos::LockGuard guard(stats_mutex, 200u);
                 check(guard.owns_lock(), "prod mutex");
                 fifo_produced = fifo_produced + 1u;
+                // Mutate a 16-byte stripe of shared_buf and update whole-buffer XOR under lock.
+                const size_t stripe = static_cast<size_t>(seq & 15u) * 16u;
+                const uint8_t base = static_cast<uint8_t>((run_count ^ seq ^ id) & 0xFFu);
+                for (size_t k = 0u; k < 16u; ++k) {
+                    shared_buf[stripe + k] = static_cast<uint8_t>(base ^ k);
+                }
+                uint8_t x = 0u;
+                for (size_t k = 0u; k < kSharedBufBytes; ++k) x ^= shared_buf[k];
+                shared_buf_xor = x;
             }
             check(fifo.send({id, static_cast<uint16_t>(seq), h}, 200u) == rtos::Result::ok, "fifo send");
             if ((seq & 7u) == 0u) rtos::yield();
@@ -337,10 +394,18 @@ void producer(void* tag) {
 void consumer(void*) {
     for (;;) {
         wait_sem(cons_go, "cons go");
-        uint32_t note = 0u;
-        const uint32_t expected_note = 0x5A00u | (run_count & 0xFFu);
-        check(rtos::wait_notification(note, 200u) == rtos::Result::ok && note == expected_note,
-              "direct notify");
+        // Verify multi-mode direct notifications (overwrite, set_bits, increment).
+        for (unsigned r = 0u; r < kNotifyRounds; ++r) {
+            uint32_t note = 0u;
+            uint32_t expected = 0u;
+            const unsigned mode = r % 3u;
+            if (mode == 0u) expected = 0x5A00u | ((run_count + r) & 0xFFu);
+            else if (mode == 1u) expected = (1u << (r & 15u)) | 0x0080u;
+            else expected = 1u;
+            check(rtos::wait_notification(note, 200u) == rtos::Result::ok && note == expected,
+                  "direct notify");
+            check(note_ack.release() == rtos::Result::ok, "note ack");
+        }
         uint16_t seq[2]{};
         uint32_t vals[2]{0x13579BDFu + run_count * 17u, 0x13579BDFu + run_count * 17u + 1u};
         for (uint32_t i = 0u; i < kFifoPerProd * 2u; ++i) {
@@ -355,6 +420,10 @@ void consumer(void*) {
                 rtos::LockGuard guard(stats_mutex, 200u);
                 check(guard.owns_lock(), "cons mutex");
                 fifo_consumed = fifo_consumed + 1u;
+                uint8_t x = 0u;
+                for (size_t k = 0u; k < kSharedBufBytes; ++k) x ^= shared_buf[k];
+                check(x == shared_buf_xor, "shared_buf torn");
+                buf_checks = buf_checks + 1u;
             }
             if ((i & 7u) == 0u) rtos::yield();
         }
@@ -367,20 +436,41 @@ void print_snapshot() {
     const auto info = rtos::snapshot(rows, kTotalThreads);
     check(info.required_threads == kTotalThreads && info.written_threads == kTotalThreads,
           "snapshot count");
+    const uint64_t idle_cyc = find_idle_cycles(rows, info.written_threads);
+    const uint64_t busy_cyc = (info.elapsed_cycles >= idle_cyc) ? (info.elapsed_cycles - idle_cyc) : 0u;
+    const uint16_t tot_pm = permille_u64(busy_cyc, info.elapsed_cycles);
+
+    uint16_t win_pm = tot_pm;
+    if (info.elapsed_cycles > prev_snap_elapsed) {
+        const uint64_t d_el = info.elapsed_cycles - prev_snap_elapsed;
+        const uint64_t d_id = (idle_cyc >= prev_snap_idle) ? (idle_cyc - prev_snap_idle) : 0u;
+        const uint64_t d_bz = (d_el >= d_id) ? (d_el - d_id) : 0u;
+        win_pm = permille_u64(d_bz, d_el);
+    }
+    prev_snap_elapsed = info.elapsed_cycles;
+    prev_snap_idle = idle_cyc;
+
     const auto li = logger.snapshot();
-    log_printf("SNAP tk=%lu cyc=%lu runs=%lu msg=%lu tok=%lu\r\n",
+    log_printf("SNAP tk=%lu cyc=%lu cpu=%u.%u%% win=%u.%u%% r=%lu\r\n",
                static_cast<unsigned long>(info.ticks),
                static_cast<unsigned long>(static_cast<uint32_t>(info.elapsed_cycles)),
-               static_cast<unsigned long>(run_count),
+               static_cast<unsigned int>(tot_pm / 10u),
+               static_cast<unsigned int>(tot_pm % 10u),
+               static_cast<unsigned int>(win_pm / 10u),
+               static_cast<unsigned int>(win_pm % 10u),
+               static_cast<unsigned long>(run_count));
+    log_printf("  m=%lu t=%lu log=%lu/%lu tx=%luB irq=%lu\r\n",
                static_cast<unsigned long>(total_msgs),
-               static_cast<unsigned long>(total_tokens));
-    log_printf("  log ok=%lu drop=%lu tx=%luB irq=%lu pi=%lu..%luc\r\n",
+               static_cast<unsigned long>(total_tokens),
                static_cast<unsigned long>(li.sent),
                static_cast<unsigned long>(li.dropped),
                static_cast<unsigned long>(uart_tx_bytes),
-               static_cast<unsigned long>(total_irqs),
+               static_cast<unsigned long>(total_irqs));
+    log_printf("  pi=%lu..%luc nb=%lu buf=%lu\r\n",
                static_cast<unsigned long>(pi_lat_min),
-               static_cast<unsigned long>(pi_lat_max));
+               static_cast<unsigned long>(pi_lat_max),
+               static_cast<unsigned long>(total_pi_bursts),
+               static_cast<unsigned long>(total_buf_checks));
     for (size_t i = 0u; i < info.written_threads; ++i) {
         check(rows[i].guard_ok, "stack guard corrupted");
         check(rows[i].dispatches > 0u, "missing dispatches");
@@ -392,10 +482,13 @@ void print_snapshot() {
         }
         rtos::StackUsage usage{};
         check(rtos::stack_usage(*rows[i].id, usage, cap), "stack_usage");
-        log_printf("  %s p=%u e=%u d=%lu stk=%u/%u\r\n",
+        const uint16_t t_pm = permille_u64(rows[i].runtime_cycles, info.elapsed_cycles);
+        log_printf("  %s p=%u e=%u cpu=%u.%u%% d=%lu s=%u/%u\r\n",
                    rows[i].name ? rows[i].name : "?",
                    static_cast<unsigned int>(rows[i].priority),
                    static_cast<unsigned int>(rows[i].effective_priority),
+                   static_cast<unsigned int>(t_pm / 10u),
+                   static_cast<unsigned int>(t_pm % 10u),
                    static_cast<unsigned long>(static_cast<uint32_t>(rows[i].dispatches)),
                    static_cast<unsigned int>(usage.used_bytes),
                    static_cast<unsigned int>(usage.capacity_bytes));
@@ -428,12 +521,15 @@ void run_suite(bool verbose, bool rerun) {
     check(*rom0 == orig, "ROM write protection");
     if (verbose) log_printf("PASS: .data copy & ROM write-protect\r\n");
 
-    // 2) External IRQ line 0 software-pend + ISR acknowledge.
+    // 2) External IRQ line 0 software-pend + ISR acknowledge (8 pulses).
     uint32_t bits = 0u;
-    (void)irq_events.clear(kIrqSwBit);
-    rtos_z80_out(kPortExtIrqPending, 0x01u);
-    check(irq_events.wait_any(kIrqSwBit, bits, 50u) == rtos::Result::ok, "ext irq line 0");
-    if (verbose) log_printf("PASS: ext IRQ line 0\r\n");
+    for (unsigned i = 0u; i < kIrqPulses; ++i) {
+        (void)irq_events.clear(kIrqSwBit);
+        rtos_z80_out(kPortExtIrqPending, 0x01u);
+        check(irq_events.wait_any(kIrqSwBit, bits, 50u, rtos::EventClear::yes) == rtos::Result::ok,
+              "ext irq line 0");
+    }
+    if (verbose) log_printf("PASS: ext IRQ line 0 (%ux)\r\n", kIrqPulses);
 
     // 3) Callee-saved IX and live asynchronous IRQ register/shadow canaries (pos + neg).
     check(rtos_z80_callee_canary(0u) == 1u, "callee canary");
@@ -457,77 +553,125 @@ void run_suite(bool verbose, bool rerun) {
           "AtomicU32 ops");
     if (verbose) log_printf("PASS: PreemptLock & AtomicU32\r\n");
 
-    // 5) Priority inheritance under active medium-priority CPU hog.
-    pi_donated = 0u;
-    stop_hog.store(0u);
-    hog_iters.store(0u);
-    (void)phase.clear(kAllPhaseBits);
-    check(pi_low_go.release() == rtos::Result::ok, "release low");
-    check(phase.wait_any(kPhasePiLocked, bits, 100u) == rtos::Result::ok, "wait low lock");
-    check(hog_go.release() == rtos::Result::ok, "release hog");
-    pi_req_ts = static_cast<uint32_t>(read_raw_timer());
-    check(pi_high_go.release() == rtos::Result::ok, "release high");
-    // Do NOT wait for kPhasePiLowDone yet: low (prio 1) is preempted by hog (prio 2) until hog stops.
-    check(phase.wait_any(kPhasePiHighDone, bits, 200u) == rtos::Result::ok, "wait high done");
-    check(pi_donated == 1u, "priority inheritance");
+    // 5) Repeated priority-inheritance bursts under an active medium-priority CPU hog.
+    //    Keep hog running after the final burst so it contends with the 2P1C FIFO phase.
+    uint32_t total_hog_iters = 0u;
+    for (unsigned b = 0u; b < kPiBursts; ++b) {
+        pi_donated = 0u;
+        stop_hog.store(0u);
+        hog_iters.store(0u);
+        (void)phase.clear(kAllPhaseBits);
+        check(pi_low_go.release() == rtos::Result::ok, "release low");
+        check(phase.wait_any(kPhasePiLocked, bits, 100u) == rtos::Result::ok, "wait low lock");
+        check(hog_go.release() == rtos::Result::ok, "release hog");
+        pi_req_ts = static_cast<uint32_t>(read_raw_timer());
+        check(pi_high_go.release() == rtos::Result::ok, "release high");
+        check(phase.wait_any(kPhasePiHighDone, bits, 200u) == rtos::Result::ok, "wait high done");
+        check(pi_donated == 1u, "priority inheritance");
+        total_pi_bursts = total_pi_bursts + 1u;
+        if (b + 1u < kPiBursts) {
+            stop_hog.store(1u);
+            check(phase.wait_any(kPhaseHogDone, bits, 200u) == rtos::Result::ok, "wait hog burst");
+            check(phase.wait_any(kPhasePiLowDone, bits, 200u) == rtos::Result::ok, "wait low burst");
+            total_hog_iters = total_hog_iters + hog_iters.load();
+        }
+    }
     if (verbose) {
-        log_printf("PASS: priority inheritance under hog lat=%luc\r\n",
-                   static_cast<unsigned long>(pi_lat_last));
+        log_printf("PASS: PI (%ux) under hog lat=%lu..%luc\r\n",
+                   kPiBursts,
+                   static_cast<unsigned long>(pi_lat_min),
+                   static_cast<unsigned long>(pi_lat_max));
     }
 
-    // 6) Contended 2-producer FIFO + mutex + semaphore ping-pong + notify + worker logging.
+    // 6) Contended 2P1C FIFO + shared 256B buffer + set_priority rotation + tokens + multi-notify.
     fifo_produced = 0u;
     fifo_consumed = 0u;
+    buf_checks = 0u;
     check(cons_go.release() == rtos::Result::ok, "release cons");
+    for (unsigned r = 0u; r < kNotifyRounds; ++r) {
+        const unsigned mode = r % 3u;
+        if (mode == 0u) {
+            check(rtos::notify(threads[7], 0x5A00u | ((run_count + r) & 0xFFu),
+                               rtos::NotifyAction::overwrite) == rtos::Result::ok,
+                  "notify ovw");
+        } else if (mode == 1u) {
+            check(rtos::notify(threads[7], (1u << (r & 15u)) | 0x0080u,
+                               rtos::NotifyAction::set_bits) == rtos::Result::ok,
+                  "notify bits");
+        } else {
+            check(rtos::notify(threads[7], 1u, rtos::NotifyAction::increment) == rtos::Result::ok,
+                  "notify inc");
+        }
+        wait_sem(note_ack, "wait note ack");
+    }
     check(prod0_go.release() == rtos::Result::ok, "release prod0");
     check(prod1_go.release() == rtos::Result::ok, "release prod1");
-    check(rtos::notify(threads[7], 0x5A00u | (run_count & 0xFFu), rtos::NotifyAction::overwrite) ==
-              rtos::Result::ok,
-          "notify cons");
     const uint32_t ipc_mask = kPhaseProd0Done | kPhaseProd1Done | kPhaseConsDone;
-    check(phase.wait_all(ipc_mask, bits, 400u) == rtos::Result::ok, "wait ipc");
+    check(phase.wait_all(ipc_mask, bits, 1000u) == rtos::Result::ok, "wait ipc");
+    check(rtos::set_priority(threads[5], 2u) && rtos::set_priority(threads[6], 2u), "prio restore");
     stop_hog.store(1u);
     check(phase.wait_any(kPhaseHogDone, bits, 200u) == rtos::Result::ok, "wait hog done");
     check(phase.wait_any(kPhasePiLowDone, bits, 200u) == rtos::Result::ok, "wait low done");
-    const uint32_t iters = hog_iters.load();
+    total_hog_iters = total_hog_iters + hog_iters.load();
     check(fifo_produced == kFifoPerProd * 2u && fifo_consumed == kFifoPerProd * 2u, "fifo counts");
-    check(iters > 0u, "hog starved");
+    check(buf_checks == kFifoPerProd * 2u, "buf checks");
+    check(total_hog_iters > 0u, "hog starved");
     total_msgs = total_msgs + kFifoPerProd * 2u;
     total_tokens = total_tokens + kTokenRounds;
+    total_buf_checks = total_buf_checks + buf_checks;
     if (verbose) {
-        log_printf("PASS: 2P1C FIFO (%lu) + tokens (%lu) + hog (%lu)\r\n",
+        log_printf("PASS: 2P1C %lu + buf + tok %lu + hog %lu\r\n",
                    static_cast<unsigned long>(kFifoPerProd * 2u),
                    static_cast<unsigned long>(kTokenRounds),
-                   static_cast<unsigned long>(iters));
+                   static_cast<unsigned long>(total_hog_iters));
     }
 
-    // 7) 64-bit hardware timer monotonicity and logger integrity.
+    // 7) 64-bit hardware timer monotonicity, logger integrity, and CPU usage delta.
     const uint64_t t_end = read_raw_timer();
     check(t_end > t_start, "timer monotonicity");
     const uint32_t dt_ms = static_cast<uint32_t>((t_end - t_start) / kCyclesPerMs);
     const auto li = logger.snapshot();
     check(li.errors == 0u && li.truncated == 0u, "logger error");
-    if (verbose) log_printf("PASS: 64-bit timer monotonic dt=%lums\r\n", static_cast<unsigned long>(dt_ms));
 
-    // 8) Snapshot, stack guards, and watermarks across all 9 threads.
+    const auto info = rtos::snapshot(rows, kTotalThreads);
+    check(info.required_threads == kTotalThreads && info.written_threads == kTotalThreads,
+          "round snapshot count");
+    const uint64_t idle_cyc = find_idle_cycles(rows, info.written_threads);
+    const uint64_t busy_cyc = (info.elapsed_cycles >= idle_cyc) ? (info.elapsed_cycles - idle_cyc) : 0u;
+    last_tot_cpu_pm = permille_u64(busy_cyc, info.elapsed_cycles);
+    last_round_cpu_pm = last_tot_cpu_pm;
+    if (info.elapsed_cycles > prev_round_elapsed) {
+        const uint64_t d_el = info.elapsed_cycles - prev_round_elapsed;
+        const uint64_t d_id = (idle_cyc >= prev_round_idle) ? (idle_cyc - prev_round_idle) : 0u;
+        const uint64_t d_bz = (d_el >= d_id) ? (d_el - d_id) : 0u;
+        last_round_cpu_pm = permille_u64(d_bz, d_el);
+    }
+    prev_round_elapsed = info.elapsed_cycles;
+    prev_round_idle = idle_cyc;
+
     if (verbose) {
+        log_printf("PASS: 64b timer dt=%lums cpu=%u.%u%%\r\n",
+                   static_cast<unsigned long>(dt_ms),
+                   static_cast<unsigned int>(last_round_cpu_pm / 10u),
+                   static_cast<unsigned int>(last_round_cpu_pm % 10u));
         print_snapshot();
         log_printf(rerun ? "TANG20K_Z80_RERUN_PASS\r\n" : "TANG20K_Z80_PASS\r\n");
     } else {
-        const auto info = rtos::snapshot(rows, kTotalThreads);
-        check(info.required_threads == kTotalThreads && info.written_threads == kTotalThreads,
-              "soak snapshot count");
         for (size_t i = 0u; i < info.written_threads; ++i) {
             check(rows[i].guard_ok, "stack guard corrupted");
             check(rows[i].dispatches > 0u, "missing dispatches");
         }
-        log_printf("[SOAK #%lu] PASS dt=%lums tk=%lu msg=%lu hog=%lu\r\n",
+        log_printf("[SOAK #%lu] PASS dt=%lums cpu=%u.%u%% tot=%u.%u%% tk=%lu\r\n",
                    static_cast<unsigned long>(run_count),
                    static_cast<unsigned long>(dt_ms),
-                   static_cast<unsigned long>(info.ticks),
+                   static_cast<unsigned int>(last_round_cpu_pm / 10u),
+                   static_cast<unsigned int>(last_round_cpu_pm % 10u),
+                   static_cast<unsigned int>(last_tot_cpu_pm / 10u),
+                   static_cast<unsigned int>(last_tot_cpu_pm % 10u),
+                   static_cast<unsigned long>(info.ticks));
+        log_printf("  m=%lu h=%lu pi=%lu..%luc irq=%lu log=%lu/%lu\r\n",
                    static_cast<unsigned long>(total_msgs),
-                   static_cast<unsigned long>(iters));
-        log_printf("  pi=%lu..%luc irq=%lu log=%lu/%lu\r\n",
+                   static_cast<unsigned long>(total_hog_iters),
                    static_cast<unsigned long>(pi_lat_min),
                    static_cast<unsigned long>(pi_lat_max),
                    static_cast<unsigned long>(total_irqs),
@@ -554,7 +698,10 @@ void coordinator(void*) {
 
     for (;;) {
         uint32_t bits = 0u;
-        const auto res = irq_events.wait_any(kIrqRxBit | kIrqBtnBit, bits, soak_enabled ? 100u : 20u);
+        // Consume observed IRQ bits so RX/button events never stay latched and starve soak.
+        const auto res = irq_events.wait_any(kIrqRxBit | kIrqBtnBit, bits,
+                                             soak_enabled ? kSoakWaitTicks : 20u,
+                                             rtos::EventClear::yes);
 
         bool saw_rx = false;
         while ((rtos_z80_in(kPortUartStatus) & 0x04u) != 0u) {
