@@ -1,0 +1,33 @@
+set(CMAKE_SYSTEM_NAME Generic)
+set(CMAKE_SYSTEM_PROCESSOR xtensa-lx7)
+set(CMAKE_TRY_COMPILE_TARGET_TYPE STATIC_LIBRARY)
+
+if(NOT DEFINED XTENSA_TOOLCHAIN_ROOT)
+  if(DEFINED ENV{XTENSA_ESP32S3_ROOT})
+    set(XTENSA_TOOLCHAIN_ROOT "$ENV{XTENSA_ESP32S3_ROOT}")
+  elseif(EXISTS "/home/antigravity/toolchains/xtensa-esp-elf/bin/xtensa-esp32s3-elf-gcc")
+    set(XTENSA_TOOLCHAIN_ROOT "/home/antigravity/toolchains/xtensa-esp-elf")
+  endif()
+endif()
+
+if(XTENSA_TOOLCHAIN_ROOT AND EXISTS "${XTENSA_TOOLCHAIN_ROOT}/bin/xtensa-esp32s3-elf-gcc")
+  set(_xt_prefix "${XTENSA_TOOLCHAIN_ROOT}/bin/xtensa-esp32s3-elf-")
+else()
+  set(_xt_prefix "xtensa-esp32s3-elf-")
+endif()
+
+set(CMAKE_C_COMPILER   "${_xt_prefix}gcc")
+set(CMAKE_CXX_COMPILER "${_xt_prefix}g++")
+set(CMAKE_ASM_COMPILER "${_xt_prefix}gcc")
+set(CMAKE_AR           "${_xt_prefix}ar" CACHE FILEPATH "ar")
+set(CMAKE_NM           "${_xt_prefix}nm" CACHE FILEPATH "nm")
+set(CMAKE_OBJCOPY      "${_xt_prefix}objcopy" CACHE FILEPATH "objcopy")
+set(CMAKE_OBJDUMP      "${_xt_prefix}objdump" CACHE FILEPATH "objdump")
+set(CMAKE_SIZE         "${_xt_prefix}size" CACHE FILEPATH "size")
+
+set(XTENSA_FLAGS "-mlongcalls -mtext-section-literals")
+set(CMAKE_C_FLAGS_INIT   "${XTENSA_FLAGS} -ffreestanding -fno-builtin")
+set(CMAKE_CXX_FLAGS_INIT "${XTENSA_FLAGS} -ffreestanding -fno-builtin -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit -fno-unwind-tables -fno-asynchronous-unwind-tables")
+set(CMAKE_ASM_FLAGS_INIT "${XTENSA_FLAGS}")
+
+set(RTOS_LIBGCC gcc)

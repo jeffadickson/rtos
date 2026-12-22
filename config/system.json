@@ -52,6 +52,18 @@
       ]
     },
     {
+      "id": "esp32-s3-lx7",
+      "architecture": "xtensa-lx7",
+      "cpu": "ESP32-S3 Dual Xtensa LX7 (Wi-Fi/BLE)",
+      "status": "cross-built",
+      "physicalCpuLimit": 2,
+      "firmwareReady": true,
+      "sources": [
+        "https://documentation.espressif.com/esp32-s3_technical_reference_manual_en.pdf",
+        "https://documentation.espressif.com/esp32-s3_datasheet_en.pdf"
+      ]
+    },
+    {
       "id": "vorago-va108xx",
       "architecture": "armv6-m",
       "cpu": "Cortex-M0",

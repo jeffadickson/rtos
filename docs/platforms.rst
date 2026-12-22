@@ -89,6 +89,12 @@ No ARM or MicroBlaze assembly is substituted with RISC-V instructions.
        (top 512 KiB ``JournalFs``), PIO0 CYW43439 Wi-Fi + BLE 5.x GATT, USB-CDC +
        UART0 console, and ``pico2w-nano``/``pico2w-protected``/``pico2w-full``
        presets. See :doc:`pico2-w`.
+   * - esp32-s3-lx7
+     - Dual Xtensa LX7 (ESP32-S3)
+     - Bare-metal ESP32-S3 SMP port with Windowed ABI trap/context switch,
+       16 MHz ``SYSTIMER``, ``FROM_CPU_INTR`` IPIs, zero-heap Wi-Fi/BLE OSI
+       adapter, ``0xE9`` ROM image packer, and ``esp32s3-nano``/``esp32s3-full``
+       presets. See :doc:`esp32-s3`.
    * - vorago-va108xx
      - Cortex-M0
      - Provisional interpretation of "virago". PendSV/SVC, NVIC, timer,

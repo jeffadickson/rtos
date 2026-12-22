@@ -83,6 +83,10 @@ if(RTOS_ETHERNET AND RTOS_WEB)
     LIBRARIES rtos_ethernet rtos_web)
   target_include_directories(pico2w_stacks_test PRIVATE drivers/pico2w)
 endif()
+rtos_host_test(esp32s3_osi_test NAME esp32s3_osi SYNC
+  SOURCES tests/esp32s3_osi_test.cpp drivers/esp32s3/esp_wifi_ble_osi.cpp
+  LIBRARIES rtos_sync_model)
+target_include_directories(esp32s3_osi_test PRIVATE drivers/esp32s3)
 rtos_host_test(static_test NAME static_storage SOURCES tests/static.cpp LIBRARIES rtos_options)
 rtos_host_test(sync_test NAME synchronization SYNC SOURCES tests/sync.cpp LIBRARIES rtos_sync_model)
 rtos_host_test(queue_test NAME ipc_queue_atomic SYNC SOURCES tests/queue.cpp LIBRARIES rtos_sync_model)

@@ -21,6 +21,7 @@ worst-case execution time, or hardware validation.
    z80-port
    tang-nano-20k-z80
    pico2-w
+   esp32-s3
    ipc-stress
    host-memory
    evidence
