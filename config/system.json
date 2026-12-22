@@ -64,6 +64,61 @@
       ]
     },
     {
+      "id": "frdm-mcxn947",
+      "architecture": "armv8-m.main",
+      "cpu": "MCXN947 Dual Cortex-M33 @ 150 MHz",
+      "status": "cross-built",
+      "physicalCpuLimit": 2,
+      "firmwareReady": true,
+      "sources": [
+        "https://www.nxp.com/products/processors-and-microcontrollers/arm-microcontrollers/general-purpose-mcus/mcx-arm-cortex-m/mcx-n-series-microcontrollers/mcx-n94x-54x-highly-integrated-multicore-mcus-with-on-chip-accelerators-intelligent-peripherals-and-advanced-security:MCX-N94X-N54X"
+      ]
+    },
+    {
+      "id": "imxrt1180-cm33",
+      "architecture": "armv8-m.main",
+      "cpu": "i.MX RT1180 Cortex-M33 @ 300 MHz (NETC/ECAT boot)",
+      "status": "cross-built",
+      "physicalCpuLimit": 1,
+      "firmwareReady": true,
+      "sources": [
+        "https://www.nxp.com/products/processors-and-microcontrollers/arm-microcontrollers/i-mx-rt-crossover-mcus/i-mx-rt1180-crossover-mcu-with-tsn-switch:i.MX-RT1180"
+      ]
+    },
+    {
+      "id": "imxrt1180-cm7",
+      "architecture": "armv7e-m",
+      "cpu": "i.MX RT1180 Cortex-M7 @ 800 MHz (RT control core)",
+      "status": "cross-built",
+      "physicalCpuLimit": 1,
+      "firmwareReady": true,
+      "sources": [
+        "https://www.nxp.com/products/processors-and-microcontrollers/arm-microcontrollers/i-mx-rt-crossover-mcus/i-mx-rt1180-crossover-mcu-with-tsn-switch:i.MX-RT1180"
+      ]
+    },
+    {
+      "id": "am243x-r5f",
+      "architecture": "armv7-r",
+      "cpu": "TI Sitara AM243x Dual Cortex-R5F @ 800 MHz (R5FSS0)",
+      "status": "cross-built",
+      "physicalCpuLimit": 2,
+      "firmwareReady": true,
+      "sources": [
+        "https://www.ti.com/tool/LP-AM243"
+      ]
+    },
+    {
+      "id": "esp32-p4-rv32",
+      "architecture": "riscv32",
+      "cpu": "ESP32-P4 Dual RV32IMAC @ 400 MHz (ESP32-C6 Hosted)",
+      "status": "cross-built",
+      "physicalCpuLimit": 2,
+      "firmwareReady": true,
+      "sources": [
+        "https://www.espressif.com/en/products/socs/esp32-p4"
+      ]
+    },
+    {
       "id": "vorago-va108xx",
       "architecture": "armv6-m",
       "cpu": "Cortex-M0",

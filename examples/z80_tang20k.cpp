@@ -67,7 +67,7 @@ constexpr uint32_t kTokenRounds = 96u;
 constexpr unsigned kPiBursts = 4u;
 constexpr unsigned kIrqPulses = 8u;
 constexpr unsigned kNotifyRounds = 8u;
-constexpr size_t kSharedBufBytes = 256u;
+constexpr size_t kSharedBufBytes = 64u;
 constexpr rtos::Tick kSoakWaitTicks = 25u;
 
 constexpr uint32_t kDataMagic = 0xA55A1234u;
@@ -140,7 +140,9 @@ static uint64_t prev_round_elapsed{};
 static uint64_t prev_round_idle{};
 static uint16_t last_round_cpu_pm{};
 static uint16_t last_tot_cpu_pm{};
-static bool soak_enabled = true;
+static rtos::AtomicU32 soak_running_atom;
+static rtos::AtomicU32 req_rerun;
+static rtos::AtomicU32 req_snap;
 static uint8_t led_state{};
 
 // Integer permille (0..1000) without floating-point or 64-bit division helpers.
@@ -202,12 +204,37 @@ int uart_sink(void*, const char* data, size_t len) {
     return static_cast<int>(written);
 }
 
+void poll_uart_rx() {
+    while ((rtos_z80_in(kPortUartStatus) & 0x04u) != 0u) {
+        const char ch = static_cast<char>(rtos_z80_in(kPortUartData));
+        if (ch == 'l' || ch == 'L') {
+            led_state = static_cast<uint8_t>((led_state ^ 0x01u) & 0x0Fu);
+            rtos_z80_out(kPortLedUser, led_state);
+            (void)logger.printf("LED=%u\r\n", static_cast<unsigned int>(led_state));
+        } else if (ch == 'p' || ch == 'P') {
+            const uint32_t next = (soak_running_atom.load() != 0u) ? 0u : 1u;
+            soak_running_atom.store(next);
+            (void)logger.printf(next ? "SOAK=RUNNING\r\n" : "SOAK=PAUSED\r\n");
+        } else if (ch == 'h' || ch == 'H' || ch == '?') {
+            (void)logger.printf("Cmd: [p] pause/soak [r] rerun [s] snap [l] LED [h/?] help\r\n");
+        } else if (ch == 'r' || ch == 'R') {
+            req_rerun.store(1u);
+            (void)irq_events.set(kIrqRxBit);
+        } else if (ch == 's' || ch == 'S') {
+            req_snap.store(1u);
+            (void)irq_events.set(kIrqRxBit);
+        }
+    }
+}
+
 void uart_drain_worker(void*) {
     for (;;) {
         (void)log_kick.acquire(2u);
+        poll_uart_rx();
         for (;;) {
             const uint32_t before = uart_tx_bytes;
             const auto r = logger.drain(uart_sink, nullptr, 64u);
+            poll_uart_rx();
             if (r == rtos::Result::empty) break;
             if (r == rtos::Result::ok) continue;
             if (r == rtos::Result::busy) {
@@ -363,7 +390,7 @@ void producer(void* tag) {
                 check(guard.owns_lock(), "prod mutex");
                 fifo_produced = fifo_produced + 1u;
                 // Mutate a 16-byte stripe of shared_buf and update whole-buffer XOR under lock.
-                const size_t stripe = static_cast<size_t>(seq & 15u) * 16u;
+                const size_t stripe = static_cast<size_t>(seq & 3u) * 16u;
                 const uint8_t base = static_cast<uint8_t>((run_count ^ seq ^ id) & 0xFFu);
                 for (size_t k = 0u; k < 16u; ++k) {
                     shared_buf[stripe + k] = static_cast<uint8_t>(base ^ k);
@@ -689,48 +716,40 @@ void print_help() {
 }
 
 void coordinator(void*) {
+    soak_running_atom.store(1u);
     // Enable external IRQ lines 0 (SW test), 1 (UART RX), and 2 (user button).
     rtos_z80_out(kPortExtIrqEnable, 0x07u);
 
     run_suite(true, false);
     print_help();
     flush_logger();
+    rtos::Tick next_soak = rtos::ticks() + kSoakWaitTicks;
 
     for (;;) {
         uint32_t bits = 0u;
-        // Consume observed IRQ bits so RX/button events never stay latched and starve soak.
-        const auto res = irq_events.wait_any(kIrqRxBit | kIrqBtnBit, bits,
-                                             soak_enabled ? kSoakWaitTicks : 20u,
-                                             rtos::EventClear::yes);
+        // Short wake interval keeps soak deadline accurate while consuming IRQ bits.
+        (void)irq_events.wait_any(kIrqRxBit | kIrqBtnBit, bits, 10u, rtos::EventClear::yes);
+        poll_uart_rx();
 
-        bool saw_rx = false;
-        while ((rtos_z80_in(kPortUartStatus) & 0x04u) != 0u) {
-            saw_rx = true;
-            const char ch = static_cast<char>(rtos_z80_in(kPortUartData));
-            if (ch == 'p' || ch == 'P') {
-                soak_enabled = !soak_enabled;
-                log_printf(soak_enabled ? "SOAK=RUNNING\r\n" : "SOAK=PAUSED\r\n");
-            } else if (ch == 'r' || ch == 'R') {
-                run_suite(true, true);
-            } else if (ch == 's' || ch == 'S') {
-                print_snapshot();
-            } else if (ch == 'l' || ch == 'L') {
-                led_state = static_cast<uint8_t>((led_state ^ 0x01u) & 0x0Fu);
-                rtos_z80_out(kPortLedUser, led_state);
-                log_printf("LED=%u\r\n", static_cast<unsigned int>(led_state));
-            } else if (ch == 'h' || ch == 'H' || ch == '?') {
-                print_help();
-            }
+        if (req_rerun.load() != 0u) {
+            req_rerun.store(0u);
+            run_suite(true, true);
+            next_soak = rtos::ticks() + kSoakWaitTicks;
         }
-        if (saw_rx) flush_logger();
-
+        if (req_snap.load() != 0u) {
+            req_snap.store(0u);
+            print_snapshot();
+            flush_logger();
+        }
         if ((bits & kIrqBtnBit) != 0u) {
             log_printf("User button pressed\r\n");
             run_suite(true, true);
+            next_soak = rtos::ticks() + kSoakWaitTicks;
         }
-
-        if (res == rtos::Result::timeout && !saw_rx && (bits & kIrqBtnBit) == 0u && soak_enabled) {
+        if (soak_running_atom.load() != 0u &&
+            static_cast<int32_t>(rtos::ticks() - next_soak) >= 0) {
             run_suite(false, false);
+            next_soak = rtos::ticks() + kSoakWaitTicks;
         }
     }
 }

@@ -82,6 +82,10 @@ if(RTOS_ETHERNET AND RTOS_WEB)
     SOURCES tests/pico2w_stacks_test.cpp drivers/pico2w/net_stack.cpp drivers/pico2w/ble_stack.cpp
     LIBRARIES rtos_ethernet rtos_web)
   target_include_directories(pico2w_stacks_test PRIVATE drivers/pico2w)
+  rtos_host_test(esp32p4_hosted_test NAME esp32p4_hosted
+    SOURCES tests/esp32p4_hosted_test.cpp drivers/esp32p4/esp_hosted_c6.cpp drivers/pico2w/net_stack.cpp drivers/pico2w/ble_stack.cpp
+    LIBRARIES rtos_ethernet rtos_web)
+  target_include_directories(esp32p4_hosted_test PRIVATE drivers/esp32p4 drivers/pico2w)
 endif()
 rtos_host_test(esp32s3_osi_test NAME esp32s3_osi SYNC
   SOURCES tests/esp32s3_osi_test.cpp drivers/esp32s3/esp_wifi_ble_osi.cpp

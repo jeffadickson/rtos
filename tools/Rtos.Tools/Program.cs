@@ -117,28 +117,50 @@ internal static class Program
         Directory.CreateDirectory(directory);
         bool arm=architecture=="qemu-mps2-m3";
         bool pico=architecture=="pico2-w-rp2350";
-        bool armAny=arm||pico;
+        bool mcxn947=architecture=="frdm-mcxn947";
+        bool rt1180m33=architecture=="imxrt1180-cm33";
+        bool rt1180m7=architecture=="imxrt1180-cm7";
+        bool am243r5=architecture=="am243x-r5f";
+        bool esp32p4=architecture=="esp32-p4-rv32";
+        bool cortexM33Any=pico||mcxn947||rt1180m33;
+        bool armAny=arm||cortexM33Any||rt1180m7||am243r5;
         bool esp32s3=architecture=="esp32-s3-lx7";
         bool z80Tang=architecture=="tang-nano-20k-z80";
         bool z80=architecture=="z80-sim"||z80Tang;
-        if(!armAny&&!z80&&!esp32s3&&architecture!="riscue")throw new ArgumentException("Unsupported static-contract architecture");
+        if(!armAny&&!z80&&!esp32s3&&!esp32p4&&architecture!="riscue")throw new ArgumentException("Unsupported static-contract architecture");
         bool isClang = Path.GetFileName(cxx).Contains("clang", StringComparison.OrdinalIgnoreCase);
-        string portDir = pico ? "pico2-w" : (arm ? "arm-mps2" : (z80 ? "z80" : (esp32s3 ? "esp32-s3" : "riscue")));
+        string portDir = mcxn947 ? "frdm-mcxn947"
+            : rt1180m33 ? "imxrt1180-cm33"
+            : rt1180m7 ? "imxrt1180-cm7"
+            : am243r5 ? "am243x-r5f"
+            : esp32p4 ? "esp32-p4"
+            : pico ? "pico2-w"
+            : arm ? "arm-mps2"
+            : z80 ? "z80"
+            : esp32s3 ? "esp32-s3"
+            : "riscue";
         string linkScript = Path.Combine(root, "ports", portDir, z80Tang ? "link_tang20k.ld" : "link.ld");
         string[] isa = z80
             ? ["--target=z80", "-Xclang", "-target-feature", "-Xclang", "-static-frame", "-mllvm", "--z80-static-frames=false",
                "-fno-threadsafe-statics", "-fno-use-cxa-atexit", "-fno-unwind-tables", "-fno-asynchronous-unwind-tables"]
             : esp32s3
                 ? ["-mlongcalls", "-mtext-section-literals", "-fno-threadsafe-statics", "-fno-use-cxa-atexit", "-fno-unwind-tables", "-fno-asynchronous-unwind-tables"]
-                : pico
-                    ? ["-mcpu=cortex-m33", "-mthumb", "-mfloat-abi=soft", "-fno-threadsafe-statics", "-fno-use-cxa-atexit", "-fno-unwind-tables", "-fno-asynchronous-unwind-tables"]
-                    : arm
-                        ? (isClang
-                            ? ["--target=thumbv7m-none-eabi", "-mcpu=cortex-m3", "-mthumb", "-mfloat-abi=soft", "-fuse-ld=lld-20"]
-                            : ["-mcpu=cortex-m3", "-mthumb", "-mfloat-abi=soft"])
-                        : (isClang
-                            ? ["--target=riscv32-unknown-elf", "-march=rv32im_zicsr", "-mabi=ilp32", "-mcmodel=medlow", "-mno-relax", "-fuse-ld=lld-20"]
-                            : ["-march=rv32im_zicsr", "-mabi=ilp32", "-mno-relax", "-msmall-data-limit=0"]);
+                : esp32p4
+                    ? ["-march=rv32imac_zicsr", "-mabi=ilp32", "-mcmodel=medlow", "-mno-relax", "-msmall-data-limit=0",
+                       "-fno-threadsafe-statics", "-fno-use-cxa-atexit", "-fno-unwind-tables", "-fno-asynchronous-unwind-tables"]
+                    : cortexM33Any
+                        ? ["-mcpu=cortex-m33", "-mthumb", "-mfloat-abi=soft", "-fno-threadsafe-statics", "-fno-use-cxa-atexit", "-fno-unwind-tables", "-fno-asynchronous-unwind-tables"]
+                        : rt1180m7
+                            ? ["-mcpu=cortex-m7", "-mthumb", "-mfloat-abi=soft", "-fno-threadsafe-statics", "-fno-use-cxa-atexit", "-fno-unwind-tables", "-fno-asynchronous-unwind-tables"]
+                            : am243r5
+                                ? ["-mcpu=cortex-r5", "-marm", "-mfloat-abi=soft", "-fno-threadsafe-statics", "-fno-use-cxa-atexit", "-fno-unwind-tables", "-fno-asynchronous-unwind-tables"]
+                                : arm
+                                    ? (isClang
+                                        ? ["--target=thumbv7m-none-eabi", "-mcpu=cortex-m3", "-mthumb", "-mfloat-abi=soft", "-fuse-ld=lld-20"]
+                                        : ["-mcpu=cortex-m3", "-mthumb", "-mfloat-abi=soft"])
+                                    : (isClang
+                                        ? ["--target=riscv32-unknown-elf", "-march=rv32im_zicsr", "-mabi=ilp32", "-mcmodel=medlow", "-mno-relax", "-fuse-ld=lld-20"]
+                                        : ["-march=rv32im_zicsr", "-mabi=ilp32", "-mno-relax", "-msmall-data-limit=0"]);
         // The lifetime probes deliberately use the portable minimum dialect.
         string[] flags = z80
             ? [..isa, "-std=c++20", "-ffreestanding", "-fno-builtin", "-fno-exceptions", "-fno-rtti",
@@ -167,7 +189,7 @@ internal static class Program
             var source = Path.Combine(directory, fixture.Name + ".cpp");
             var obj = Path.Combine(directory, fixture.Name + ".o");
             var elf = Path.Combine(directory, fixture.Name + ".elf");
-            string content = armAny
+            string content = (armAny && !am243r5)
                 ? fixture.Source.Replace("_start","Reset_Handler",StringComparison.Ordinal)
                 : z80
                     ? fixture.Source.Replace("_start","start",StringComparison.Ordinal)

@@ -95,6 +95,33 @@ No ARM or MicroBlaze assembly is substituted with RISC-V instructions.
        16 MHz ``SYSTIMER``, ``FROM_CPU_INTR`` IPIs, zero-heap Wi-Fi/BLE OSI
        adapter, ``0xE9`` ROM image packer, and ``esp32s3-nano``/``esp32s3-full``
        presets. See :doc:`esp32-s3`.
+   * - frdm-mcxn947
+     - Dual Cortex-M33 (NXP MCXN947)
+     - Bare-metal dual-core SMP/UP port with 2 MiB Flash, 416 KiB SRAM0,
+       Gray-coded ``OSTIMER0``, ``MAILBOX`` IPIs, ``LPUART4``, and ``ENET_QOS``
+       adapter hook. See :doc:`multicore-boards`.
+   * - imxrt1180-cm33
+     - Cortex-M33 (NXP i.MX RT1180)
+     - 300 MHz secure boot/NETC/EtherCAT core with ITCM/DTCM, ``GPT1``,
+       ``LPUART1``, ``MU1_MUA``, and ``OCRAM2_AMP`` shared window. See
+       :doc:`multicore-boards`.
+   * - imxrt1180-cm7
+     - Cortex-M7 (NXP i.MX RT1180)
+     - 800 MHz real-time control peer core with 256 KiB ITCM/DTCM, ``GPT1``,
+       ``LPUART1``, ``MU1_MUB``, and ``OCRAM2_AMP`` shared window. See
+       :doc:`multicore-boards`.
+   * - am243x-r5f
+     - Dual Cortex-R5F (TI LP-AM243)
+     - Bare-metal ARMv7-R R5FSS0 SMP/UP port @ 800 MHz with ATCM/BTCM/MSRAM,
+       TI VIM, ``DMTIMER0/1``, 200 MHz ``GTC0``, ``MAILBOX0``, ``CPSW3G`` and
+       ``PRU_ICSSG0`` hooks, plus AMP channels for R5FSS1/M4F. See
+       :doc:`multicore-boards`.
+   * - esp32-p4-rv32
+     - Dual RV32IMAC (ESP32-P4)
+     - Bare-metal dual-hart HP RV32IMAC SMP/UP port @ 400 MHz with CLIC,
+       16 MHz ``SYSTIMER``, ``HP_SYS`` IPIs, ``0xE9`` chip-ID ``0x0012`` packer,
+       and zero-heap ESP-Hosted ESP32-C6 Wi-Fi 6 / BLE 5.4 bridge. See
+       :doc:`multicore-boards`.
    * - vorago-va108xx
      - Cortex-M0
      - Provisional interpretation of "virago". PendSV/SVC, NVIC, timer,
