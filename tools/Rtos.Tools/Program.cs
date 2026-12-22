@@ -27,6 +27,8 @@ internal static class Program
                     return await IoSoak.Run(options);
                 case "audit":
                     return await Audit(Required(options, "nm"), Required(options, "elf"));
+                case "uf2":
+                    return Uf2Builder.Run(options);
                 case "static-contract":
                     await CheckContract(Required(options, "cxx"), Required(options, "nm"),
                         Required(options, "source-root"), Required(options, "build-dir"),
@@ -34,6 +36,7 @@ internal static class Program
                     return 0;
                 case "self-test":
                     IoSoak.Check();
+                    Uf2Builder.Check();
                     SelfTest();
                     return 0;
                 default: throw new ArgumentException($"Unknown command: {args[0]}");
@@ -110,29 +113,33 @@ internal static class Program
     {
         Directory.CreateDirectory(directory);
         bool arm=architecture=="qemu-mps2-m3";
+        bool pico=architecture=="pico2-w-rp2350";
+        bool armAny=arm||pico;
         bool z80Tang=architecture=="tang-nano-20k-z80";
         bool z80=architecture=="z80-sim"||z80Tang;
-        if(!arm&&!z80&&architecture!="riscue")throw new ArgumentException("Unsupported static-contract architecture");
+        if(!armAny&&!z80&&architecture!="riscue")throw new ArgumentException("Unsupported static-contract architecture");
         bool isClang = Path.GetFileName(cxx).Contains("clang", StringComparison.OrdinalIgnoreCase);
-        string portDir = arm ? "arm-mps2" : (z80 ? "z80" : "riscue");
+        string portDir = pico ? "pico2-w" : (arm ? "arm-mps2" : (z80 ? "z80" : "riscue"));
         string linkScript = Path.Combine(root, "ports", portDir, z80Tang ? "link_tang20k.ld" : "link.ld");
         string[] isa = z80
             ? ["--target=z80", "-Xclang", "-target-feature", "-Xclang", "-static-frame", "-mllvm", "--z80-static-frames=false",
                "-fno-threadsafe-statics", "-fno-use-cxa-atexit", "-fno-unwind-tables", "-fno-asynchronous-unwind-tables"]
-            : arm
-                ? (isClang
-                    ? ["--target=thumbv7m-none-eabi", "-mcpu=cortex-m3", "-mthumb", "-mfloat-abi=soft", "-fuse-ld=lld-20"]
-                    : ["-mcpu=cortex-m3", "-mthumb", "-mfloat-abi=soft"])
-                : (isClang
-                    ? ["--target=riscv32-unknown-elf", "-march=rv32im_zicsr", "-mabi=ilp32", "-mcmodel=medlow", "-mno-relax", "-fuse-ld=lld-20"]
-                    : ["-march=rv32im_zicsr", "-mabi=ilp32", "-mno-relax", "-msmall-data-limit=0"]);
+            : pico
+                ? ["-mcpu=cortex-m33", "-mthumb", "-mfloat-abi=soft", "-fno-threadsafe-statics", "-fno-use-cxa-atexit", "-fno-unwind-tables", "-fno-asynchronous-unwind-tables"]
+                : arm
+                    ? (isClang
+                        ? ["--target=thumbv7m-none-eabi", "-mcpu=cortex-m3", "-mthumb", "-mfloat-abi=soft", "-fuse-ld=lld-20"]
+                        : ["-mcpu=cortex-m3", "-mthumb", "-mfloat-abi=soft"])
+                    : (isClang
+                        ? ["--target=riscv32-unknown-elf", "-march=rv32im_zicsr", "-mabi=ilp32", "-mcmodel=medlow", "-mno-relax", "-fuse-ld=lld-20"]
+                        : ["-march=rv32im_zicsr", "-mabi=ilp32", "-mno-relax", "-msmall-data-limit=0"]);
         // The lifetime probes deliberately use the portable minimum dialect.
         string[] flags = z80
             ? [..isa, "-std=c++20", "-ffreestanding", "-fno-builtin", "-fno-exceptions", "-fno-rtti",
                "-ffunction-sections", "-fdata-sections"]
             : [..isa, "-std=c++20",
                "-ffreestanding", "-fno-builtin", "-fno-exceptions", "-fno-rtti", "-nostdlib",
-               "-ffunction-sections", "-fdata-sections",arm?"-Wl,--gc-sections":"-Wl,--gc-sections,--no-relax",
+               "-ffunction-sections", "-fdata-sections",armAny?"-Wl,--gc-sections":"-Wl,--gc-sections,--no-relax",
                "-T" + linkScript];
         string lldPath = z80
             ? (Path.GetDirectoryName(cxx) is { Length: > 0 } dir ? Path.Combine(dir, "ld.lld") : "ld.lld")
@@ -154,7 +161,7 @@ internal static class Program
             var source = Path.Combine(directory, fixture.Name + ".cpp");
             var obj = Path.Combine(directory, fixture.Name + ".o");
             var elf = Path.Combine(directory, fixture.Name + ".elf");
-            string content = arm
+            string content = armAny
                 ? fixture.Source.Replace("_start","Reset_Handler",StringComparison.Ordinal)
                 : z80
                     ? fixture.Source.Replace("_start","start",StringComparison.Ordinal)

@@ -85,7 +85,7 @@ struct AmpChannel {
         const uint32_t t = internal::load_acquire(&tail);
         if (static_cast<uint32_t>(h - t) >= static_cast<uint32_t>(Capacity)) {
             const uint32_t d = internal::load_relaxed(&dropped);
-            internal::store_relaxed(&dropped, cpp26::add_sat(d, 1u));
+            internal::store_relaxed(&dropped, cpp26::add_sat(d, uint32_t{1}));
             return false;
         }
         slots[h & mask] = msg;

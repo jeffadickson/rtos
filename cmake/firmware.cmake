@@ -34,18 +34,73 @@
     rtos_decimal(RTOS_Z80_STRESS_ROUNDS 10 100000)
     option(RTOS_Z80_STRESS_WITNESS "Validation-only Z80 timer and interrupted-PC observations" OFF)
     target_compile_definitions(rtos_options INTERFACE RTOS_Z80_STRESS_WITNESS=$<BOOL:${RTOS_Z80_STRESS_WITNESS}>)
+  elseif(RTOS_TARGET_ID STREQUAL "pico2-w-rp2350")
+    if(NOT CMAKE_SYSTEM_PROCESSOR STREQUAL "cortex-m33")
+      message(FATAL_ERROR "pico2-w-rp2350 requires cmake/pico2w-toolchain.cmake")
+    endif()
+    set(nxr_is_pico2w TRUE)
+    set(nxr_port ports/pico2-w)
+    set(nxr_default_application examples/pico2w_nano.cpp)
+    set(nxr_is_smp OFF)
+    if(RTOS_MULTIPROCESSING STREQUAL "smp")
+      set(nxr_is_smp ON)
+    endif()
+    target_compile_definitions(rtos_options INTERFACE
+      RTOS_CPU_COUNT=${RTOS_CPU_COUNT}
+      RTOS_SMP=$<BOOL:${nxr_is_smp}>
+      RTOS_SMP_PARK=0)
+    option(RTOS_PICO2W_WIFI_BLE "Enable RP2350 USB-CDC, DMA, QSPI Flash, and CYW43439 Wi-Fi+BLE BSP" ON)
   else()
     set(nxr_port ports/riscue)
     set(nxr_default_application examples/blink.cpp)
   endif()
   set(nxr_link_script "${CMAKE_SOURCE_DIR}/${nxr_port}/${nxr_link_file}")
   set(nxr_context_asm ${nxr_port}/context.S)
-  if(RTOS_RISCUE_BANKED AND NOT RTOS_TARGET_ID STREQUAL "qemu-mps2-m3" AND NOT nxr_is_z80)
+  if(RTOS_RISCUE_BANKED AND NOT RTOS_TARGET_ID STREQUAL "qemu-mps2-m3" AND NOT nxr_is_z80 AND NOT nxr_is_pico2w)
     set(nxr_context_asm ${nxr_port}/context_banked.S)
   endif()
   add_library(rtos STATIC src/kernel.cpp src/memory.cpp ${nxr_context_asm})
-  if(RTOS_TARGET_ID STREQUAL "qemu-mps2-m3" OR nxr_is_z80)
+  if(RTOS_TARGET_ID STREQUAL "qemu-mps2-m3" OR nxr_is_z80 OR nxr_is_pico2w)
     target_sources(rtos PRIVATE ${nxr_port}/fault.cpp ${nxr_port}/canaries.S)
+  endif()
+  if(nxr_is_pico2w)
+    target_sources(rtos PRIVATE drivers/pico2w/rp2350_hw.cpp)
+    target_include_directories(rtos PRIVATE drivers/pico2w)
+    target_compile_definitions(rtos_options INTERFACE RTOS_PICO2W_WIFI_BLE=$<BOOL:${RTOS_PICO2W_WIFI_BLE}>)
+    if(RTOS_PICO2W_WIFI_BLE)
+      add_library(cyw43_driver STATIC
+        drivers/pico2w/third_party/cyw43/cyw43_ll.c
+        drivers/pico2w/third_party/cyw43/cybt_shared_bus/cybt_shared_bus.c
+        drivers/pico2w/third_party/cyw43/cybt_shared_bus/cybt_shared_bus_driver.c
+        drivers/pico2w/cyw43_pio_spi.cpp)
+      target_include_directories(cyw43_driver PUBLIC
+        drivers/pico2w
+        ${nxr_port}
+        drivers/pico2w/third_party/cyw43
+        drivers/pico2w/third_party/cyw43/firmware
+        drivers/pico2w/third_party/cyw43/cybt_shared_bus)
+      target_compile_definitions(cyw43_driver PUBLIC CYW43_CONFIG_FILE="cyw43_configport.h" NDEBUG=1)
+      target_compile_options(cyw43_driver PRIVATE
+        $<$<COMPILE_LANGUAGE:C>:-std=c11> -Os -ffunction-sections -fdata-sections
+        $<$<COMPILE_LANGUAGE:C>:-Wno-unused-parameter -Wno-sign-compare -Wno-type-limits -Wno-unused-function -Wno-unused-variable -Wno-implicit-fallthrough>)
+
+      add_library(pico2w_bsp STATIC
+        drivers/pico2w/rp2350_usb_cdc.cpp
+        drivers/pico2w/cyw43_radio.cpp
+        drivers/pico2w/ble_stack.cpp)
+      if(RTOS_DMA)
+        target_sources(pico2w_bsp PRIVATE drivers/pico2w/rp2350_dma.cpp)
+      endif()
+      if(RTOS_STORAGE)
+        target_sources(pico2w_bsp PRIVATE drivers/pico2w/rp2350_flash.cpp)
+      endif()
+      if(RTOS_ETHERNET AND RTOS_WEB)
+        target_sources(pico2w_bsp PRIVATE drivers/pico2w/net_stack.cpp)
+      endif()
+      target_include_directories(pico2w_bsp PUBLIC drivers/pico2w ${nxr_port})
+      target_link_libraries(pico2w_bsp PUBLIC rtos_options cyw43_driver)
+      target_compile_options(pico2w_bsp PRIVATE -Os -ffunction-sections -fdata-sections)
+    endif()
   endif()
   target_link_libraries(rtos PUBLIC rtos_options)
   if(RTOS_SYNC)
@@ -77,14 +132,22 @@
     if(RTOS_TARGET_ID STREQUAL "tang-nano-20k-z80")
       target_compile_definitions(demo PRIVATE RTOS_TARGET_TANG20K_Z80=1 RTOS_Z80_TIMER_HZ=27000000u)
     endif()
+  elseif(nxr_is_pico2w)
+    target_include_directories(demo PRIVATE ${nxr_port} drivers/pico2w)
   endif()
   if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
     target_compile_options(demo PRIVATE -fstack-usage)
   else()
     target_compile_options(demo PRIVATE -fstack-size-section)
   endif()
+  if(nxr_is_pico2w AND RTOS_PICO2W_WIFI_BLE)
+    target_link_libraries(demo PRIVATE pico2w_bsp)
+  endif()
   if(RTOS_DMA)
     target_link_libraries(demo PRIVATE nexrt::dma)
+  endif()
+  if(RTOS_ETHERNET)
+    target_link_libraries(demo PRIVATE nexrt::ethernet)
   endif()
   if(RTOS_WEB)
     target_link_libraries(demo PRIVATE nexrt::web)
@@ -111,7 +174,7 @@
     target_link_options(demo PRIVATE -nostdlib -T${nxr_link_script}
       -Wl,--defsym=__boot_stack_bytes=${RTOS_BOOT_STACK_BYTES}
       -Wl,--gc-sections,-Map,${CMAKE_BINARY_DIR}/demo.map)
-    if(NOT RTOS_TARGET_ID STREQUAL "qemu-mps2-m3")
+    if(NOT RTOS_TARGET_ID STREQUAL "qemu-mps2-m3" AND NOT nxr_is_pico2w)
       target_link_options(demo PRIVATE -Wl,--no-relax)
     endif()
   endif()
@@ -122,6 +185,17 @@
     COMMAND ${rtos_tools_COMMAND} audit
       --nm ${CMAKE_NM} --elf $<TARGET_FILE:demo>
     COMMAND ${CMAKE_SIZE} $<TARGET_FILE:demo> VERBATIM)
+  if(nxr_is_pico2w)
+    add_custom_command(TARGET demo POST_BUILD
+      COMMAND ${CMAKE_OBJCOPY} -O binary $<TARGET_FILE:demo> ${CMAKE_BINARY_DIR}/demo.bin
+      COMMAND ${rtos_tools_COMMAND} uf2
+        --input ${CMAKE_BINARY_DIR}/demo.bin
+        --output ${CMAKE_BINARY_DIR}/demo.uf2
+        --base 0x10000000
+        --family 0xe48bff59
+        --e10-abs-addr 0x10ffff00
+      VERBATIM)
+  endif()
     add_custom_target(static_contract_check
     COMMAND ${rtos_tools_COMMAND} static-contract
       --cxx ${CMAKE_CXX_COMPILER} --nm ${CMAKE_NM}
@@ -129,9 +203,9 @@
       --architecture ${RTOS_TARGET_ID}
       DEPENDS rtos_tools VERBATIM)
 
-if(RTOS_WEB)
+if(RTOS_WEB AND NOT RTOS_USER_IO)
     add_executable(web_link_probe examples/web_probe.cpp ${nxr_port}/start.S)
-    target_include_directories(web_link_probe PRIVATE generated)
+    target_include_directories(web_link_probe PRIVATE generated ${nxr_port} drivers/pico2w)
     target_compile_options(web_link_probe PRIVATE -Os)
     target_link_libraries(web_link_probe PRIVATE rtos_web rtos ${RTOS_LIBGCC})
     if(nxr_is_z80)
@@ -139,7 +213,7 @@ if(RTOS_WEB)
         --defsym=__boot_stack_bytes=${RTOS_BOOT_STACK_BYTES})
     else()
       target_link_options(web_link_probe PRIVATE -nostdlib -T${nxr_link_script} -Wl,--gc-sections)
-      if(NOT RTOS_TARGET_ID STREQUAL "qemu-mps2-m3")
+      if(NOT RTOS_TARGET_ID STREQUAL "qemu-mps2-m3" AND NOT nxr_is_pico2w)
         target_link_options(web_link_probe PRIVATE -Wl,--no-relax)
       endif()
       target_link_options(web_link_probe PRIVATE -Wl,--defsym=__boot_stack_bytes=${RTOS_BOOT_STACK_BYTES})

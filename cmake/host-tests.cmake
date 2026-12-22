@@ -77,6 +77,12 @@ endif()
 if(RTOS_WEB)
   rtos_host_test(web_test NAME web SOURCES tests/web.cpp LIBRARIES rtos_web)
 endif()
+if(RTOS_ETHERNET AND RTOS_WEB)
+  rtos_host_test(pico2w_stacks_test NAME pico2w_stacks
+    SOURCES tests/pico2w_stacks_test.cpp drivers/pico2w/net_stack.cpp drivers/pico2w/ble_stack.cpp
+    LIBRARIES rtos_ethernet rtos_web)
+  target_include_directories(pico2w_stacks_test PRIVATE drivers/pico2w)
+endif()
 rtos_host_test(static_test NAME static_storage SOURCES tests/static.cpp LIBRARIES rtos_options)
 rtos_host_test(sync_test NAME synchronization SYNC SOURCES tests/sync.cpp LIBRARIES rtos_sync_model)
 rtos_host_test(queue_test NAME ipc_queue_atomic SYNC SOURCES tests/queue.cpp LIBRARIES rtos_sync_model)

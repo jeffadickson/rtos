@@ -40,6 +40,18 @@
       ]
     },
     {
+      "id": "pico2-w-rp2350",
+      "architecture": "armv8-m.main",
+      "cpu": "RP2350 Dual Cortex-M33 (Pico 2 W)",
+      "status": "cross-built",
+      "physicalCpuLimit": 2,
+      "firmwareReady": true,
+      "sources": [
+        "https://datasheets.raspberrypi.com/rp2350/rp2350-datasheet.pdf",
+        "https://datasheets.raspberrypi.com/picow/pico-2-w-datasheet.pdf"
+      ]
+    },
+    {
       "id": "vorago-va108xx",
       "architecture": "armv6-m",
       "cpu": "Cortex-M0",

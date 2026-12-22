@@ -20,6 +20,7 @@ worst-case execution time, or hardware validation.
    arm-canaries
    z80-port
    tang-nano-20k-z80
+   pico2-w
    ipc-stress
    host-memory
    evidence

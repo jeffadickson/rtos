@@ -83,6 +83,12 @@ No ARM or MicroBlaze assembly is substituted with RISC-V instructions.
      - Sipeed Tang Nano 20K (``GW2AR-LV18QN88C8/I7``) hardware SoC with 48 KiB
        BSRAM ROM, 16 KiB BSRAM RAM, 115200 8N1 USB-UART, 64-bit timer, and IM 1
        IRQ controller. See :doc:`tang-nano-20k-z80`.
+   * - pico2-w-rp2350
+     - Dual Cortex-M33 (RP2350)
+     - Bare-metal Raspberry Pi Pico 2 W port with 520 KiB SRAM, 4 MiB QSPI flash
+       (top 512 KiB ``JournalFs``), PIO0 CYW43439 Wi-Fi + BLE 5.x GATT, USB-CDC +
+       UART0 console, and ``pico2w-nano``/``pico2w-protected``/``pico2w-full``
+       presets. See :doc:`pico2-w`.
    * - vorago-va108xx
      - Cortex-M0
      - Provisional interpretation of "virago". PendSV/SVC, NVIC, timer,
