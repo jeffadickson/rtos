@@ -184,6 +184,9 @@ typedef struct TX_BLOCK_POOL_STRUCT {
     ULONG                     tx_block_pool_block_size;
     struct TX_BLOCK_POOL_STRUCT *tx_block_pool_created_next;
     struct TX_BLOCK_POOL_STRUCT *tx_block_pool_created_previous;
+#if RTOS_INTEGRITY_CHECK
+    ULONG                     tx_block_pool_integrity_tag;
+#endif
 } TX_BLOCK_POOL;
 
 typedef struct TX_BYTE_POOL_STRUCT {
@@ -197,6 +200,9 @@ typedef struct TX_BYTE_POOL_STRUCT {
     ULONG                     tx_byte_pool_size;
     struct TX_BYTE_POOL_STRUCT *tx_byte_pool_created_next;
     struct TX_BYTE_POOL_STRUCT *tx_byte_pool_created_previous;
+#if RTOS_INTEGRITY_CHECK
+    ULONG                     tx_byte_pool_integrity_tag;
+#endif
 } TX_BYTE_POOL;
 
 /* Standard ThreadX debugger/viewer awareness globals (OpenOCD, J-Link, GDB). */

@@ -14,6 +14,12 @@ class Semaphore {
     detail::WaitQueue waiters_;
     uint32_t count_,maximum_;
     bool valid_;
+#if RTOS_INTEGRITY_CHECK
+    mutable uint32_t integrity_tag_{};
+    uint32_t compute_integrity_tag() const;
+    void seal_integrity() const;
+    void verify_or_seal_integrity() const;
+#endif
     Result release_locked(detail::Critical&);
 public:
     constexpr Semaphore(uint32_t initial,uint32_t maximum):count_(initial),maximum_(maximum),valid_(maximum>0&&initial<=maximum){}
@@ -37,6 +43,12 @@ struct EventInfo { uint32_t bits{};size_t waiters{}; };
 class EventFlags {
     detail::WaitQueue waiters_;
     uint32_t bits_{};
+#if RTOS_INTEGRITY_CHECK
+    mutable uint32_t integrity_tag_{};
+    uint32_t compute_integrity_tag() const;
+    void seal_integrity() const;
+    void verify_or_seal_integrity() const;
+#endif
     Result set_locked(uint32_t,detail::Critical&);
 public:
     constexpr EventFlags()=default;

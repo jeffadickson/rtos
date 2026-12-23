@@ -56,6 +56,7 @@ inline void idle() {
     rtos_z80_fault();
 }
 
+#if RTOS_TIMER_64
 /// Atomically latch and read the 64-bit monotonic virtual board timer.
 inline uint64_t time_now() {
     rtos_z80_out(kPortTimerLatch, 0u);
@@ -90,6 +91,53 @@ inline void arm(uint64_t deadline) {
 
 /// Maximum single tickless idle span in timer cycles.
 constexpr uint64_t max_tickless_cycles() { return 0x7fffffffULL; }
+#else
+/// Atomically latch and read the low 32 bits of the virtual board timer.
+inline uint32_t time_now() {
+    rtos_z80_out(kPortTimerLatch, 0u);
+    uint32_t value = 0u;
+    auto* bytes = reinterpret_cast<uint8_t*>(&value);
+    bytes[0] = rtos_z80_in(kPortTimerNowBase + 0u);
+    bytes[1] = rtos_z80_in(kPortTimerNowBase + 1u);
+    bytes[2] = rtos_z80_in(kPortTimerNowBase + 2u);
+    bytes[3] = rtos_z80_in(kPortTimerNowBase + 3u);
+#if defined(RTOS_Z80_STRESS_WITNESS) && RTOS_Z80_STRESS_WITNESS
+    rtos_z80_stress_counter(uint64_t(value));
+#endif
+    return value;
+}
+
+/// Project wrap-safe 32-bit deadline onto the latched high 32-bit epoch.
+inline void arm(uint32_t deadline) {
+    rtos_z80_out(kPortTimerLatch, 0u);
+    uint32_t lo = 0u, hi = 0u;
+    auto* lo_bytes = reinterpret_cast<uint8_t*>(&lo);
+    auto* hi_bytes = reinterpret_cast<uint8_t*>(&hi);
+    lo_bytes[0] = rtos_z80_in(kPortTimerNowBase + 0u);
+    lo_bytes[1] = rtos_z80_in(kPortTimerNowBase + 1u);
+    lo_bytes[2] = rtos_z80_in(kPortTimerNowBase + 2u);
+    lo_bytes[3] = rtos_z80_in(kPortTimerNowBase + 3u);
+    hi_bytes[0] = rtos_z80_in(kPortTimerNowBase + 4u);
+    hi_bytes[1] = rtos_z80_in(kPortTimerNowBase + 5u);
+    hi_bytes[2] = rtos_z80_in(kPortTimerNowBase + 6u);
+    hi_bytes[3] = rtos_z80_in(kPortTimerNowBase + 7u);
+    const int32_t delta = static_cast<int32_t>(deadline - lo);
+    if (delta > 0 && deadline < lo) ++hi;
+    else if (delta < 0 && deadline > lo) --hi;
+    const auto* d_bytes = reinterpret_cast<const uint8_t*>(&deadline);
+    const auto* h_bytes = reinterpret_cast<const uint8_t*>(&hi);
+    rtos_z80_out(kPortTimerCmpBase + 0u, d_bytes[0]);
+    rtos_z80_out(kPortTimerCmpBase + 1u, d_bytes[1]);
+    rtos_z80_out(kPortTimerCmpBase + 2u, d_bytes[2]);
+    rtos_z80_out(kPortTimerCmpBase + 3u, d_bytes[3]);
+    rtos_z80_out(kPortTimerCmpBase + 4u, h_bytes[0]);
+    rtos_z80_out(kPortTimerCmpBase + 5u, h_bytes[1]);
+    rtos_z80_out(kPortTimerCmpBase + 6u, h_bytes[2]);
+    rtos_z80_out(kPortTimerCmpBase + 7u, h_bytes[3]);
+}
+
+constexpr uint32_t max_tickless_cycles() { return 0x7fffffffu; }
+#endif
 
 /// Construct context.S's 24-byte (12-word) Z80 frame at the top of stack storage.
 /// Slot 0 holds saved_iff = 1 (enable interrupts on first RETI); slot 11 holds entry PC.
@@ -99,6 +147,10 @@ inline uint32_t* initialize_context(void* stack, size_t bytes, void (*entry)()) 
     frame[0] = 1u;
     frame[11] = reinterpret_cast<uintptr_t>(entry);
     return reinterpret_cast<uint32_t*>(frame);
+}
+constexpr size_t saved_frame_words() { return 6u; }
+inline uintptr_t frame_return_address(const uint32_t* frame) {
+    return static_cast<uintptr_t>(reinterpret_cast<const uint16_t*>(frame)[11]);
 }
 
 /// Configure IM 1 and clear all virtual board interrupt enables and pending flags.

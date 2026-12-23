@@ -42,6 +42,7 @@ inline void idle() { asm volatile("wfi" ::: "memory"); }
 }
 
 /// Read 52-bit SYSTIMER UNIT0 counter (16 MHz).
+#if RTOS_TIMER_64
 inline uint64_t time_now() {
     esp32p4::reg32(esp32p4::kSystimerUnit0Op) = esp32p4::kSystimerUnit0Upd;
     for (unsigned i = 0; i < 64u; ++i) {
@@ -73,6 +74,45 @@ inline void arm(uint64_t deadline) {
     }
     esp32p4::reg32(esp32p4::kSystimerIntEna) |= bit;
 }
+#else
+inline uint32_t time_now() {
+    esp32p4::reg32(esp32p4::kSystimerUnit0Op) = esp32p4::kSystimerUnit0Upd;
+    for (unsigned i = 0; i < 64u; ++i) {
+        if ((esp32p4::reg32(esp32p4::kSystimerUnit0Op) & esp32p4::kSystimerUnit0Valid) != 0u) break;
+    }
+    return esp32p4::reg32(esp32p4::kSystimerUnit0ValLo);
+}
+
+constexpr uint32_t max_tickless_cycles() { return 0x7FFFFFFFu; }
+
+inline void arm(uint32_t deadline) {
+    const unsigned cpu = cpu_id();
+    const uint32_t bit = 1u << cpu;
+    esp32p4::reg32(esp32p4::kSystimerIntClr) = bit;
+    esp32p4::reg32(esp32p4::kSystimerUnit0Op) = esp32p4::kSystimerUnit0Upd;
+    for (unsigned i = 0; i < 64u; ++i) {
+        if ((esp32p4::reg32(esp32p4::kSystimerUnit0Op) & esp32p4::kSystimerUnit0Valid) != 0u) break;
+    }
+    const uint32_t hi = esp32p4::reg32(esp32p4::kSystimerUnit0ValHi) & 0x000FFFFFu;
+    const uint32_t lo = esp32p4::reg32(esp32p4::kSystimerUnit0ValLo);
+    const int32_t delta = static_cast<int32_t>(deadline - lo);
+    uint32_t cmp_hi = hi;
+    if (delta > 0 && deadline < lo) cmp_hi = (cmp_hi + 1u) & 0x000FFFFFu;
+    else if (delta < 0 && deadline > lo) cmp_hi = (cmp_hi - 1u) & 0x000FFFFFu;
+    if (cpu == 0u) {
+        esp32p4::reg32(esp32p4::kSystimerTarget0Conf) = 0u;
+        esp32p4::reg32(esp32p4::kSystimerTarget0Hi) = cmp_hi;
+        esp32p4::reg32(esp32p4::kSystimerTarget0Lo) = deadline;
+        esp32p4::reg32(esp32p4::kSystimerComp0Load) = 1u;
+    } else {
+        esp32p4::reg32(esp32p4::kSystimerTarget1Conf) = 0u;
+        esp32p4::reg32(esp32p4::kSystimerTarget1Hi) = cmp_hi;
+        esp32p4::reg32(esp32p4::kSystimerTarget1Lo) = deadline;
+        esp32p4::reg32(esp32p4::kSystimerComp1Load) = 1u;
+    }
+    esp32p4::reg32(esp32p4::kSystimerIntEna) |= bit;
+}
+#endif
 
 inline uint32_t* initialize_context(void* stack, size_t bytes, void (*entry)()) {
     const uintptr_t top = (reinterpret_cast<uintptr_t>(stack) + bytes) & ~uintptr_t(15u);
@@ -84,6 +124,10 @@ inline uint32_t* initialize_context(void* stack, size_t bytes, void (*entry)()) 
     frame[32] = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(entry));
     frame[33] = 0x1880u; // MPP=M, MPIE=1, MIE=0
     return frame;
+}
+constexpr size_t saved_frame_words() { return 36u; }
+inline uintptr_t frame_return_address(const uint32_t* frame) {
+    return static_cast<uintptr_t>(frame[32]);
 }
 
 inline void clic_enable_line(unsigned cpu, unsigned clic_id, uint8_t ctl) {

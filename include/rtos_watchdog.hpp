@@ -157,7 +157,12 @@ public:
         if (max_interval == 0u || max_interval > 0x7fffffffu || min_interval >= max_interval) return false;
         for (size_t i = 0; i < MaxTasks; ++i) {
             if (!tasks_[i].active) {
-                tasks_[i] = {max_interval, min_interval, now, thread, name ? name : (thread ? thread->name : nullptr),
+#if RTOS_THREAD_NAMES
+                const char* resolved_name = name ? name : (thread ? thread->name : nullptr);
+#else
+                const char* resolved_name = name;
+#endif
+                tasks_[i] = {max_interval, min_interval, now, thread, resolved_name,
                              max_restarts, 0u, true, false, false};
                 task_id = i;
                 return true;

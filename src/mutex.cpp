@@ -46,6 +46,7 @@ void Mutex::attach(Thread& t) {
     ++t.held_mutexes;
 #if RTOS_INTEGRITY_CHECK
     seal_integrity();
+    detail::integrity_reseal_thread(t);
 #endif
 }
 
@@ -66,6 +67,7 @@ void Mutex::detach() {
         --owner_->held_mutexes;
 #if RTOS_INTEGRITY_CHECK
         if (prev) prev->seal_integrity();
+        detail::integrity_reseal_thread(*owner_);
 #endif
     }
     owner_ = nullptr;
@@ -127,8 +129,14 @@ Result Mutex::lock(Tick timeout) {
         p = p->waiting_mutex ? p->waiting_mutex->owner_ : nullptr;
     }
     self->waiting_mutex = this;
+#if RTOS_INTEGRITY_CHECK
+    detail::integrity_reseal_thread(*self);
+#endif
     const auto result = waiters_.wait(timeout);
     self->waiting_mutex = nullptr;
+#if RTOS_INTEGRITY_CHECK
+    detail::integrity_reseal_thread(*self);
+#endif
     return result;
 }
 

@@ -21,6 +21,11 @@ bool set_affinity(Thread&, uint8_t mask);
 using Entry = void (*)(void*);
 using IrqHandler = void (*)(void*);
 using Tick = uint32_t;
+#if RTOS_TIMER_64
+using TimeCycles = uint64_t;
+#else
+using TimeCycles = uint32_t;
+#endif
 enum class State : uint8_t { unused, ready, sleeping, finished, blocked, quarantined };
 /** @brief Permanent thread control block, default-initialized before create().
  * Fields are kernel-owned after registration; use set_priority() and snapshot()
@@ -94,7 +99,9 @@ struct Thread {
 #if RTOS_HW_SCHED
     uint8_t hw_slot{};
 #endif
+#if RTOS_THREAD_NAMES
     const char* name{}; // Borrowed immutable string; must outlive the kernel.
+#endif
     uintptr_t stack_begin{};
     size_t stack_bytes{};
 #if RTOS_METRICS
@@ -108,8 +115,10 @@ struct Thread {
     uint64_t slice_cycles{};
 #endif
 #if RTOS_INTEGRITY_CHECK
-    /// Boot-cookie-mangled copy of entry and keyed integrity tag for control-block verification.
+    /// Boot-cookie-mangled entry/saved-PC copies and keyed tags for TCB & frame verification.
     uintptr_t mangled_entry{};
+    uintptr_t mangled_saved_pc{};
+    uint32_t frame_integrity_tag{};
     uint32_t integrity_tag{};
 #endif
 };
@@ -249,7 +258,7 @@ detail::WaitResult wait_notification(uint32_t& received, Tick timeout = 0, uint3
 /// Read the wrapping logical tick count under IRQ masking; zero before start.
 Tick ticks();
 /// Monotonic timer cycles, in start() clock units.
-uint64_t timer_cycles();
+TimeCycles timer_cycles();
 /// Finish the caller permanently; owned mutexes become explicitly owner-dead.
 [[noreturn]] void exit();
 // Boot-registered threads only; reconsiders priorities immediately without rotating peers.

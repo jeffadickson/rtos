@@ -79,6 +79,44 @@ static size_t align_up(size_t v, size_t a) {
     return (v + a - 1u) & ~(a - 1u);
 }
 
+#if RTOS_INTEGRITY_CHECK
+static uint32_t tx_mix32(uint32_t h, uint32_t v) {
+    h ^= v + 0x9E3779B9u + (h << 6) + (h >> 2);
+    h ^= h >> 16; h *= 0x7FEB352Du;
+    h ^= h >> 15; h *= 0x846CA68Bu;
+    h ^= h >> 16;
+    return h;
+}
+static uint32_t tx_mix_ptr(uint32_t h, uintptr_t p) {
+    h = tx_mix32(h, (uint32_t)p);
+    if (sizeof(uintptr_t) > 4u) h = tx_mix32(h, (uint32_t)((uint64_t)p >> 32));
+    return h;
+}
+static ULONG tx_block_pool_tag(const TX_BLOCK_POOL *p) {
+    uint32_t h = 0x7854504Cu;
+    h = tx_mix_ptr(h, (uintptr_t)p);
+    h = tx_mix32(h, (uint32_t)p->tx_block_pool_id);
+    h = tx_mix32(h, (uint32_t)p->tx_block_pool_available);
+    h = tx_mix32(h, (uint32_t)p->tx_block_pool_total);
+    h = tx_mix_ptr(h, (uintptr_t)p->tx_block_pool_available_list);
+    h = tx_mix_ptr(h, (uintptr_t)p->tx_block_pool_start);
+    h = tx_mix32(h, (uint32_t)p->tx_block_pool_size);
+    h = tx_mix32(h, (uint32_t)p->tx_block_pool_block_size);
+    return (ULONG)(h ? h : 1u);
+}
+static ULONG tx_byte_pool_tag(const TX_BYTE_POOL *p) {
+    uint32_t h = 0x78544259u;
+    h = tx_mix_ptr(h, (uintptr_t)p);
+    h = tx_mix32(h, (uint32_t)p->tx_byte_pool_id);
+    h = tx_mix32(h, (uint32_t)p->tx_byte_pool_available);
+    h = tx_mix32(h, (uint32_t)p->tx_byte_pool_fragments);
+    h = tx_mix_ptr(h, (uintptr_t)p->tx_byte_pool_list);
+    h = tx_mix_ptr(h, (uintptr_t)p->tx_byte_pool_start);
+    h = tx_mix32(h, (uint32_t)p->tx_byte_pool_size);
+    return (ULONG)(h ? h : 1u);
+}
+#endif
+
 UINT tx_block_pool_create(TX_BLOCK_POOL *pool_ptr, TX_NAME_CONST CHAR *name_ptr,
                           ULONG block_size, VOID *pool_start, ULONG pool_size) {
     if (!pool_ptr || !pool_start || block_size == 0u) return TX_SIZE_ERROR;
@@ -109,6 +147,9 @@ UINT tx_block_pool_create(TX_BLOCK_POOL *pool_ptr, TX_NAME_CONST CHAR *name_ptr,
     pool_ptr->tx_block_pool_block_size = block_size;
     pool_ptr->tx_block_pool_created_next = (TX_BLOCK_POOL *)0;
     pool_ptr->tx_block_pool_created_previous = (TX_BLOCK_POOL *)0;
+#if RTOS_INTEGRITY_CHECK
+    pool_ptr->tx_block_pool_integrity_tag = tx_block_pool_tag(pool_ptr);
+#endif
 
     TX_TRACE_OBJECT_REGISTER(TX_TRACE_OBJECT_TYPE_BLOCK_POOL, pool_ptr, pool_ptr->tx_block_pool_name,
                              pool_ptr->tx_block_pool_total, pool_ptr->tx_block_pool_block_size);
@@ -121,6 +162,9 @@ UINT tx_block_pool_delete(TX_BLOCK_POOL *pool_ptr) {
     pool_ptr->tx_block_pool_id = 0u;
     pool_ptr->tx_block_pool_available = 0u;
     pool_ptr->tx_block_pool_available_list = (UCHAR *)0;
+#if RTOS_INTEGRITY_CHECK
+    pool_ptr->tx_block_pool_integrity_tag = 0u;
+#endif
     return TX_SUCCESS;
 }
 
@@ -133,15 +177,38 @@ UINT tx_block_allocate(TX_BLOCK_POOL *pool_ptr, VOID **block_ptr, ULONG wait_opt
     const size_t header_sz = align_up(sizeof(TX_BLOCK_POOL *), align);
 
     TX_DISABLE
+#if RTOS_INTEGRITY_CHECK
+    if (pool_ptr->tx_block_pool_integrity_tag != tx_block_pool_tag(pool_ptr)) {
+        TX_RESTORE
+        *block_ptr = (VOID *)0;
+        return TX_POOL_ERROR;
+    }
+#endif
     if (pool_ptr->tx_block_pool_available == 0u || !pool_ptr->tx_block_pool_available_list) {
         TX_RESTORE
         *block_ptr = (VOID *)0;
         return TX_NO_MEMORY;
     }
     UCHAR *blk = pool_ptr->tx_block_pool_available_list;
+#if RTOS_INTEGRITY_CHECK
+    {
+        const size_t stride = align_up((size_t)pool_ptr->tx_block_pool_block_size + header_sz, align);
+        uintptr_t start = (uintptr_t)pool_ptr->tx_block_pool_start;
+        uintptr_t addr = (uintptr_t)blk;
+        if (addr < start || addr >= start + (size_t)pool_ptr->tx_block_pool_total * stride ||
+            ((addr - start) % stride) != 0u) {
+            TX_RESTORE
+            *block_ptr = (VOID *)0;
+            return TX_POOL_ERROR;
+        }
+    }
+#endif
     pool_ptr->tx_block_pool_available_list = *((UCHAR **)(blk + header_sz));
     pool_ptr->tx_block_pool_available--;
     *((TX_BLOCK_POOL **)blk) = pool_ptr;
+#if RTOS_INTEGRITY_CHECK
+    pool_ptr->tx_block_pool_integrity_tag = tx_block_pool_tag(pool_ptr);
+#endif
     TX_RESTORE
 
     *block_ptr = (VOID *)(blk + header_sz);
@@ -158,9 +225,26 @@ UINT tx_block_release(VOID *block_ptr) {
     if (!pool_ptr || pool_ptr->tx_block_pool_id != TX_BLOCK_POOL_ID) return TX_PTR_ERROR;
 
     TX_DISABLE
+#if RTOS_INTEGRITY_CHECK
+    {
+        const size_t stride = align_up((size_t)pool_ptr->tx_block_pool_block_size + header_sz, align);
+        uintptr_t start = (uintptr_t)pool_ptr->tx_block_pool_start;
+        uintptr_t addr = (uintptr_t)blk;
+        if (pool_ptr->tx_block_pool_integrity_tag != tx_block_pool_tag(pool_ptr) ||
+            addr < start || addr >= start + (size_t)pool_ptr->tx_block_pool_total * stride ||
+            ((addr - start) % stride) != 0u ||
+            pool_ptr->tx_block_pool_available >= pool_ptr->tx_block_pool_total) {
+            TX_RESTORE
+            return TX_POOL_ERROR;
+        }
+    }
+#endif
     *((UCHAR **)(blk + header_sz)) = pool_ptr->tx_block_pool_available_list;
     pool_ptr->tx_block_pool_available_list = blk;
     pool_ptr->tx_block_pool_available++;
+#if RTOS_INTEGRITY_CHECK
+    pool_ptr->tx_block_pool_integrity_tag = tx_block_pool_tag(pool_ptr);
+#endif
     TX_RESTORE
     return TX_SUCCESS;
 }
@@ -172,7 +256,22 @@ typedef struct TX_BYTE_HDR {
     size_t        payload_size;
     int           used;
     struct TX_BYTE_HDR *next;
+#if RTOS_INTEGRITY_CHECK
+    ULONG         hdr_tag;
+#endif
 } TX_BYTE_HDR;
+
+#if RTOS_INTEGRITY_CHECK
+static ULONG tx_byte_hdr_tag(const TX_BYTE_HDR *hdr) {
+    uint32_t h = 0x48445254u;
+    h = tx_mix_ptr(h, (uintptr_t)hdr);
+    h = tx_mix_ptr(h, (uintptr_t)hdr->owner);
+    h = tx_mix_ptr(h, (uintptr_t)hdr->payload_size);
+    h = tx_mix32(h, (uint32_t)hdr->used);
+    h = tx_mix_ptr(h, (uintptr_t)hdr->next);
+    return (ULONG)(h ? h : 1u);
+}
+#endif
 
 UINT tx_byte_pool_create(TX_BYTE_POOL *pool_ptr, TX_NAME_CONST CHAR *name_ptr,
                          VOID *pool_start, ULONG pool_size) {
@@ -188,6 +287,9 @@ UINT tx_byte_pool_create(TX_BYTE_POOL *pool_ptr, TX_NAME_CONST CHAR *name_ptr,
     first->payload_size = ((size_t)(end - base) - hdr_sz) & ~(align - 1u);
     first->used = 0;
     first->next = (TX_BYTE_HDR *)0;
+#if RTOS_INTEGRITY_CHECK
+    first->hdr_tag = tx_byte_hdr_tag(first);
+#endif
 
     pool_ptr->tx_byte_pool_id = TX_BYTE_POOL_ID;
     pool_ptr->tx_byte_pool_name = name_ptr ? name_ptr : "bytepool";
@@ -199,6 +301,9 @@ UINT tx_byte_pool_create(TX_BYTE_POOL *pool_ptr, TX_NAME_CONST CHAR *name_ptr,
     pool_ptr->tx_byte_pool_size = (ULONG)first->payload_size;
     pool_ptr->tx_byte_pool_created_next = (TX_BYTE_POOL *)0;
     pool_ptr->tx_byte_pool_created_previous = (TX_BYTE_POOL *)0;
+#if RTOS_INTEGRITY_CHECK
+    pool_ptr->tx_byte_pool_integrity_tag = tx_byte_pool_tag(pool_ptr);
+#endif
 
     TX_TRACE_OBJECT_REGISTER(TX_TRACE_OBJECT_TYPE_BYTE_POOL, pool_ptr, pool_ptr->tx_byte_pool_name,
                              pool_ptr->tx_byte_pool_size, 0u);
@@ -211,6 +316,9 @@ UINT tx_byte_pool_delete(TX_BYTE_POOL *pool_ptr) {
     pool_ptr->tx_byte_pool_id = 0u;
     pool_ptr->tx_byte_pool_available = 0u;
     pool_ptr->tx_byte_pool_list = (UCHAR *)0;
+#if RTOS_INTEGRITY_CHECK
+    pool_ptr->tx_byte_pool_integrity_tag = 0u;
+#endif
     return TX_SUCCESS;
 }
 
@@ -224,8 +332,22 @@ UINT tx_byte_allocate(TX_BYTE_POOL *pool_ptr, VOID **memory_ptr, ULONG memory_si
     const size_t need = align_up((size_t)memory_size, align);
 
     TX_DISABLE
+#if RTOS_INTEGRITY_CHECK
+    if (pool_ptr->tx_byte_pool_integrity_tag != tx_byte_pool_tag(pool_ptr)) {
+        TX_RESTORE
+        *memory_ptr = (VOID *)0;
+        return TX_POOL_ERROR;
+    }
+#endif
     TX_BYTE_HDR *cur = (TX_BYTE_HDR *)pool_ptr->tx_byte_pool_list;
     while (cur) {
+#if RTOS_INTEGRITY_CHECK
+        if (cur->owner != pool_ptr || cur->hdr_tag != tx_byte_hdr_tag(cur)) {
+            TX_RESTORE
+            *memory_ptr = (VOID *)0;
+            return TX_POOL_ERROR;
+        }
+#endif
         if (!cur->used && cur->payload_size >= need) {
             if (cur->payload_size >= need + hdr_sz + align) {
                 TX_BYTE_HDR *rem = (TX_BYTE_HDR *)(((UCHAR *)cur) + hdr_sz + need);
@@ -233,6 +355,9 @@ UINT tx_byte_allocate(TX_BYTE_POOL *pool_ptr, VOID **memory_ptr, ULONG memory_si
                 rem->payload_size = cur->payload_size - need - hdr_sz;
                 rem->used = 0;
                 rem->next = cur->next;
+#if RTOS_INTEGRITY_CHECK
+                rem->hdr_tag = tx_byte_hdr_tag(rem);
+#endif
                 cur->next = rem;
                 cur->payload_size = need;
                 pool_ptr->tx_byte_pool_fragments++;
@@ -241,6 +366,10 @@ UINT tx_byte_allocate(TX_BYTE_POOL *pool_ptr, VOID **memory_ptr, ULONG memory_si
                 pool_ptr->tx_byte_pool_available -= (ULONG)cur->payload_size;
             }
             cur->used = 1;
+#if RTOS_INTEGRITY_CHECK
+            cur->hdr_tag = tx_byte_hdr_tag(cur);
+            pool_ptr->tx_byte_pool_integrity_tag = tx_byte_pool_tag(pool_ptr);
+#endif
             TX_RESTORE
             *memory_ptr = (VOID *)(((UCHAR *)cur) + hdr_sz);
             return TX_SUCCESS;
@@ -262,21 +391,44 @@ UINT tx_byte_release(VOID *memory_ptr) {
     if (!pool_ptr || pool_ptr->tx_byte_pool_id != TX_BYTE_POOL_ID || !hdr->used) return TX_PTR_ERROR;
 
     TX_DISABLE
+#if RTOS_INTEGRITY_CHECK
+    if (pool_ptr->tx_byte_pool_integrity_tag != tx_byte_pool_tag(pool_ptr) ||
+        hdr->hdr_tag != tx_byte_hdr_tag(hdr)) {
+        TX_RESTORE
+        return TX_POOL_ERROR;
+    }
+#endif
     hdr->used = 0;
+#if RTOS_INTEGRITY_CHECK
+    hdr->hdr_tag = tx_byte_hdr_tag(hdr);
+#endif
     pool_ptr->tx_byte_pool_available += (ULONG)hdr->payload_size;
     /* Coalesce adjacent free blocks. */
     TX_BYTE_HDR *cur = (TX_BYTE_HDR *)pool_ptr->tx_byte_pool_list;
     while (cur && cur->next) {
+#if RTOS_INTEGRITY_CHECK
+        if (cur->owner != pool_ptr || cur->hdr_tag != tx_byte_hdr_tag(cur) ||
+            cur->next->owner != pool_ptr || cur->next->hdr_tag != tx_byte_hdr_tag(cur->next)) {
+            TX_RESTORE
+            return TX_POOL_ERROR;
+        }
+#endif
         if (!cur->used && !cur->next->used) {
             TX_BYTE_HDR *nxt = cur->next;
             cur->payload_size += hdr_sz + nxt->payload_size;
             cur->next = nxt->next;
+#if RTOS_INTEGRITY_CHECK
+            cur->hdr_tag = tx_byte_hdr_tag(cur);
+#endif
             pool_ptr->tx_byte_pool_available += (ULONG)hdr_sz;
             if (pool_ptr->tx_byte_pool_fragments > 1u) pool_ptr->tx_byte_pool_fragments--;
         } else {
             cur = cur->next;
         }
     }
+#if RTOS_INTEGRITY_CHECK
+    pool_ptr->tx_byte_pool_integrity_tag = tx_byte_pool_tag(pool_ptr);
+#endif
     TX_RESTORE
     return TX_SUCCESS;
 }

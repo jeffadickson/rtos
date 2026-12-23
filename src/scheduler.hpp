@@ -204,6 +204,7 @@ struct Scheduler {
         return best;
     }
 };
+#if RTOS_TIMER_64
 // No loop proportional to missed ticks. Hardware time is monotonic modulo 2^64.
 inline uint64_t elapsed_ticks(uint64_t now, uint64_t deadline, uint32_t period) {
     if (now < deadline) return 0;
@@ -212,4 +213,13 @@ inline uint64_t elapsed_ticks(uint64_t now, uint64_t deadline, uint32_t period) 
     if (late <= UINT32_MAX) return static_cast<uint32_t>(late) / period + 1u;
     return late / period + 1;
 }
+#else
+// Wrap-safe 32-bit elapsed_ticks() for RTOS_TIMER_64=0 (no 64-bit division).
+inline uint32_t elapsed_ticks(uint32_t now, uint32_t deadline, uint32_t period) {
+    const uint32_t late = now - deadline;
+    if (late >= 0x80000000u) return 0u;
+    if (late < period) return 1u;
+    return late / period + 1u;
+}
+#endif
 }

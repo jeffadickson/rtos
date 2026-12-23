@@ -19,11 +19,24 @@ inline InterruptState mask_interrupts() { return mask++; }
 inline void restore_interrupts(unsigned saved) { mask = saved; }
 [[noreturn]] inline void halt() { throw Halt{}; }
 inline void idle() { if (++hints == 3) throw Idle{}; }
+#if RTOS_TIMER_64
 inline uint64_t time_now() { return clock; }
 inline void arm(uint64_t deadline) { ++arms; compare = deadline; }
 constexpr uint64_t max_tickless_cycles() { return 100; }
-inline uint32_t* initialize_context(void* stack, size_t bytes, void(*)()) {
-    return static_cast<uint32_t*>(stack) + bytes/4 - 36;
+#else
+inline uint32_t time_now() { return static_cast<uint32_t>(clock); }
+inline void arm(uint32_t deadline) { ++arms; compare = deadline; }
+constexpr uint32_t max_tickless_cycles() { return 100u; }
+#endif
+inline uint32_t* initialize_context(void* stack, size_t bytes, void(*entry)()) {
+    auto* frame = static_cast<uint32_t*>(stack) + bytes/4 - 36;
+    for (unsigned i = 0; i < 36u; ++i) frame[i] = 0u;
+    frame[32] = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(entry));
+    return frame;
+}
+constexpr size_t saved_frame_words() { return 36u; }
+inline uintptr_t frame_return_address(const uint32_t* frame) {
+    return static_cast<uintptr_t>(frame[32]);
 }
 inline void install_vector() {}
 #if RTOS_CLIC_BASE

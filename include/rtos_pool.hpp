@@ -31,7 +31,8 @@ class FixedPool {
                   RTOS_DIAGNOSTIC(cpp26::format_range_error("FixedPool::BlockBytes", BlockBytes, sizeof(uintptr_t), size_t{65536})));
     static_assert(Count >= size_t{1} && Count <= size_t{1024},
                   RTOS_DIAGNOSTIC(cpp26::format_range_error("FixedPool::Count", Count, size_t{1}, size_t{1024})));
-    static constexpr size_t kStride = (BlockBytes + size_t{7}) & ~size_t{7};
+    static constexpr size_t kCanaryBytes = RTOS_INTEGRITY_CHECK ? size_t{8} : size_t{0};
+    static constexpr size_t kStride = (BlockBytes + kCanaryBytes + size_t{7}) & ~size_t{7};
 
     alignas(8) uint8_t storage_[Count * kStride]{};
     bool in_use_[Count]{};
@@ -45,6 +46,23 @@ class FixedPool {
 #if RTOS_INTEGRITY_CHECK
     uint32_t integrity_tag_{};
 
+    uint32_t block_canary(size_t idx, uint32_t word_idx) const {
+        uint32_t h = integrity::g_cookie;
+        h = integrity::mix_ptr(h, reinterpret_cast<uintptr_t>(this));
+        h = integrity::mix32(h, static_cast<uint32_t>(idx));
+        return integrity::finish(integrity::mix32(h, word_idx ^ 0xB10CC45Eu));
+    }
+    void write_block_canary(size_t idx) {
+        auto* tail = reinterpret_cast<uint32_t*>(&storage_[idx * kStride + kStride - size_t{8}]);
+        tail[0] = block_canary(idx, 0u);
+        tail[1] = block_canary(idx, 1u);
+    }
+    void verify_block_canary(size_t idx) const {
+        const auto* tail = reinterpret_cast<const uint32_t*>(&storage_[idx * kStride + kStride - size_t{8}]);
+        if (tail[0] != block_canary(idx, 0u) || tail[1] != block_canary(idx, 1u)) {
+            detail::integrity_fault(FaultKind::control_block_corrupt, nullptr);
+        }
+    }
     uint32_t compute_integrity_tag() const {
         uint32_t h = integrity::g_cookie;
         h = integrity::mix_ptr(h, reinterpret_cast<uintptr_t>(this));
@@ -52,6 +70,9 @@ class FixedPool {
         h = integrity::mix_ptr(h, static_cast<uintptr_t>(high_water_));
         h = integrity::mix32(h, initialized_ ? 1u : 0u);
         if (initialized_) {
+            for (size_t i = 0; i < Count; ++i) {
+                h = integrity::mix32(h, in_use_[i] ? 1u : 0u);
+            }
             for (size_t i = 0; i < free_count_ && i < Count; ++i) {
                 h = integrity::mix32(h, free_stack_[i]);
             }
@@ -98,6 +119,7 @@ class FixedPool {
         const size_t used = Count - free_count_;
         if (used > high_water_) high_water_ = used;
 #if RTOS_INTEGRITY_CHECK
+        write_block_canary(idx);
         seal_integrity();
 #endif
         return &storage_[size_t(idx) * kStride];
@@ -121,6 +143,9 @@ class FixedPool {
             cpp26::sat_inc(invalid_frees_);
             return Result::invalid; // Reject double-free fail-closed!
         }
+#if RTOS_INTEGRITY_CHECK
+        verify_block_canary(idx);
+#endif
         if (auto* t = waiters_.best()) {
             // Retain allocation across handoff so an ISR cannot steal the grant.
             *static_cast<void**>(t->wait.data) = ptr;

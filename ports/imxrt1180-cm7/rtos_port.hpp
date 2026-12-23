@@ -27,6 +27,7 @@ inline void idle() { asm volatile("wfi" ::: "memory"); }
     for (;;) asm volatile("wfi" ::: "memory");
 }
 
+#if RTOS_TIMER_64
 inline uint64_t time_now() {
     static uint32_t last_lo = 0u;
     static uint64_t hi = 0u;
@@ -46,6 +47,22 @@ inline void arm(uint64_t deadline) {
     imxrt1180::reg32(imxrt1180::kSysTickRvr) = static_cast<uint32_t>(reload - 1u);
     imxrt1180::reg32(imxrt1180::kSysTickCvr) = 0u;
 }
+#else
+inline uint32_t time_now() { return imxrt1180::reg32(imxrt1180::kGpt1Cnt); }
+constexpr uint32_t max_tickless_cycles() { return 0x7FFFFFFFu; }
+
+inline void arm(uint32_t deadline) {
+    const uint32_t now = time_now();
+    const int32_t diff = static_cast<int32_t>(deadline - now);
+    const uint32_t delta_gpt = (diff > 0) ? static_cast<uint32_t>(diff) : 1u;
+    constexpr uint32_t kNum = imxrt1180::kCoreClockHz / 1'000'000u;
+    constexpr uint32_t kDen = imxrt1180::kGpt1Hz / 1'000'000u;
+    uint32_t reload = (delta_gpt > (0x00FFFFFFu / kNum) * kDen) ? 0x00FFFFFFu : ((delta_gpt * kNum) / kDen);
+    if (reload == 0u) reload = 1u;
+    imxrt1180::reg32(imxrt1180::kSysTickRvr) = reload - 1u;
+    imxrt1180::reg32(imxrt1180::kSysTickCvr) = 0u;
+}
+#endif
 
 inline uint32_t* initialize_context(void* stack, size_t bytes, void (*entry)()) {
     const uintptr_t top = (reinterpret_cast<uintptr_t>(stack) + bytes) & ~uintptr_t(7u);
@@ -55,6 +72,10 @@ inline uint32_t* initialize_context(void* stack, size_t bytes, void (*entry)()) 
     frame[16] = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(entry));
     frame[17] = 0x01000000u;
     return frame;
+}
+constexpr size_t saved_frame_words() { return 18u; }
+inline uintptr_t frame_return_address(const uint32_t* frame) {
+    return static_cast<uintptr_t>(frame[16]);
 }
 
 inline void install_vector() {

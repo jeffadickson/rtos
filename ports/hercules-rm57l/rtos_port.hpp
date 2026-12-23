@@ -31,6 +31,7 @@ inline void idle() { asm volatile("wfi" ::: "memory"); }
     for (;;) asm volatile("wfi" ::: "memory");
 }
 
+#if RTOS_TIMER_64
 /// Read 32-bit RTI FRC0 (1 MHz) extended to 64 bits across wraparound.
 inline uint64_t time_now() {
     static uint32_t last_lo = 0u;
@@ -53,6 +54,22 @@ inline void arm(uint64_t deadline) {
     rm57l::reg32(rm57l::kRtiUdcp0) = 0x7FFFFFFFu;
     rm57l::reg32(rm57l::kRtiSetIntEna) = rm57l::kRtiIntCmp0;
 }
+#else
+/// Read 32-bit RTI FRC0 (1 MHz) directly without 64-bit software extension.
+inline uint32_t time_now() { return rm57l::reg32(rm57l::kRtiFrc0); }
+
+constexpr uint32_t max_tickless_cycles() { return 0x7FFFFFFFu; }
+
+inline void arm(uint32_t deadline) {
+    rm57l::reg32(rm57l::kRtiIntFlag) = rm57l::kRtiIntCmp0;
+    const uint32_t frc = rm57l::reg32(rm57l::kRtiFrc0);
+    const int32_t diff = static_cast<int32_t>(deadline - frc);
+    const uint32_t delta = (diff > 0) ? static_cast<uint32_t>(diff) : 1u;
+    rm57l::reg32(rm57l::kRtiComp0) = frc + delta;
+    rm57l::reg32(rm57l::kRtiUdcp0) = 0x7FFFFFFFu;
+    rm57l::reg32(rm57l::kRtiSetIntEna) = rm57l::kRtiIntCmp0;
+}
+#endif
 
 inline uint32_t* initialize_context(void* stack, size_t bytes, void (*entry)()) {
     const uintptr_t top = (reinterpret_cast<uintptr_t>(stack) + bytes) & ~uintptr_t(7u);
@@ -62,6 +79,10 @@ inline uint32_t* initialize_context(void* stack, size_t bytes, void (*entry)()) 
     frame[14] = static_cast<uint32_t>(addr & ~uintptr_t(1u));
     frame[15] = (addr & 1u) ? 0x7Fu : 0x5Fu; // SYS mode, FIQ masked, IRQ live
     return frame;
+}
+constexpr size_t saved_frame_words() { return 16u; }
+inline uintptr_t frame_return_address(const uint32_t* frame) {
+    return static_cast<uintptr_t>(frame[14]);
 }
 
 inline void install_vector() {

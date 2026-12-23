@@ -19,9 +19,19 @@
 #include "rtos_integrity.hpp"
 #include "rtos_user.hpp"
 #include "rtos_thread_pool.hpp"
+#if defined(__GNUC__) || defined(__clang__)
+#define RTOS_NO_STACK_PROTECTOR __attribute__((no_stack_protector))
+#else
+#define RTOS_NO_STACK_PROTECTOR
+#endif
 #if RTOS_USER_MODE
 extern "C" char _user_start[], _user_end[];
 extern "C" __attribute__((section(".user_first"), aligned(4096))) void user_return() { rtos::user::exit(); }
+#endif
+#if RTOS_BUILD_FIRMWARE && RTOS_STACK_PROTECTOR
+extern "C" {
+__attribute__((used)) uintptr_t __stack_chk_guard = static_cast<uintptr_t>(0x00A5C35Au);
+}
 #endif
 
 unsigned rtos::cpu_id() {
@@ -55,7 +65,7 @@ struct Cpu {
     bool reschedule_pending;
 #endif
     uint32_t period, clock_hz;
-    uint64_t deadline;
+    rtos::TimeCycles deadline;
 #if RTOS_SMP
     unsigned depth;
     uint32_t tick_rate;
@@ -64,7 +74,7 @@ struct Cpu {
     bool tickless_armed;
 #endif
 #if RTOS_METRICS || RTOS_BUDGET_WATCHDOG
-    uint64_t boot_time, last_account;
+    rtos::TimeCycles boot_time, last_account;
 #endif
 #if RTOS_INTEGRITY_CHECK
     uintptr_t mangled_event, mangled_fatal, mangled_fatal_report;
@@ -181,13 +191,25 @@ void seal_thread(rtos::Thread& t) {
     t.mangled_entry = rtos::integrity::mangle_fn(t.entry);
     t.integrity_tag = rtos::integrity::compute_thread_tag(t);
 }
+void seal_thread_with_frame(rtos::Thread& t) {
+    if (t.context && rtos::integrity::thread_context_in_bounds(t, rtos::port::saved_frame_words())) {
+        t.mangled_saved_pc = rtos::integrity::mangle_addr(rtos::port::frame_return_address(t.context));
+        t.frame_integrity_tag = rtos::integrity::compute_frame_tag(t, t.context, rtos::port::saved_frame_words());
+    } else {
+        t.mangled_saved_pc = 0u;
+        t.frame_integrity_tag = 0u;
+    }
+    seal_thread(t);
+}
 #endif
-[[noreturn]] void stop(rtos::FaultKind kind, uint32_t cause = 0u, const rtos::Thread* culprit = nullptr) {
+[[noreturn]] RTOS_NO_STACK_PROTECTOR void stop(rtos::FaultKind kind, uint32_t cause = 0u, const rtos::Thread* culprit = nullptr) {
     rtos::FaultReport report{registry().now, rtos::cpu_id(), kind, UINT32_MAX, cause, nullptr};
     if (culprit) {
         const int idx = registry().index_of(*culprit);
         if (idx >= 0) report.thread_slot = static_cast<uint32_t>(idx);
+#if RTOS_THREAD_NAMES
         report.thread_name = culprit->name;
+#endif
     }
     const uint16_t ev = (kind == rtos::FaultKind::control_block_corrupt ||
                          kind == rtos::FaultKind::pointer_corrupt)
@@ -200,7 +222,7 @@ void seal_thread(rtos::Thread& t) {
         && rtos::integrity::verify_fn(local().hooks.event, local().mangled_event)
 #endif
     ) {
-        local().hooks.event(time_now(), ev, rtos::cpu_id(), arg);
+        local().hooks.event(static_cast<uint64_t>(time_now()), ev, rtos::cpu_id(), arg);
     }
 #else
     (void)ev;
@@ -262,6 +284,19 @@ void verify_thread(const rtos::Thread& t, uint32_t cause) {
         stop(rtos::FaultKind::control_block_corrupt, cause, &t);
     }
 }
+void verify_thread_frame(const rtos::Thread& t, uint32_t cause) {
+    if (t.frame_integrity_tag == 0u || !t.context) return;
+    constexpr size_t words = rtos::port::saved_frame_words();
+    if (!rtos::integrity::thread_context_in_bounds(t, words)) {
+        stop(rtos::FaultKind::control_block_corrupt, cause, &t);
+    }
+    if (!rtos::integrity::verify_addr(rtos::port::frame_return_address(t.context), t.mangled_saved_pc)) {
+        stop(rtos::FaultKind::pointer_corrupt, cause, &t);
+    }
+    if (rtos::integrity::compute_frame_tag(t, t.context, words) != t.frame_integrity_tag) {
+        stop(rtos::FaultKind::control_block_corrupt, cause, &t);
+    }
+}
 #endif
 void emit(uint16_t event, uint32_t arg) {
 #if RTOS_TRACE
@@ -271,7 +306,7 @@ void emit(uint16_t event, uint32_t arg) {
             stop(rtos::FaultKind::pointer_corrupt, event, local().current);
         }
 #endif
-        local().hooks.event(time_now(), event, rtos::cpu_id(), arg);
+        local().hooks.event(static_cast<uint64_t>(time_now()), event, rtos::cpu_id(), arg);
     }
 #else
     (void)event;
@@ -285,10 +320,10 @@ void idle(void*) {
             Lock lock;
             const rtos::Tick delay = local().tickless_armed ? 0 : registry().next_wake_delay();
             if (!local().tickless_armed && delay > 1 && local().period > 0) {
-                const uint64_t max_ticks = rtos::port::max_tickless_cycles() / local().period;
-                const uint64_t suppress = static_cast<uint64_t>(delay) < max_ticks ? delay : max_ticks;
+                const rtos::TimeCycles max_ticks = rtos::port::max_tickless_cycles() / local().period;
+                const rtos::TimeCycles suppress = static_cast<rtos::TimeCycles>(delay) < max_ticks ? static_cast<rtos::TimeCycles>(delay) : max_ticks;
                 if (suppress > 1) {
-                    const uint64_t wake_at = local().deadline + (suppress - 1u) * local().period;
+                    const rtos::TimeCycles wake_at = local().deadline + (suppress - 1u) * local().period;
                     rtos::port::arm(wake_at);
                     local().tickless_armed = true;
                 }
@@ -317,10 +352,37 @@ extern "C" [[noreturn]] void rtos_entry() {
     rtos::exit();
 }
 
+#if RTOS_STACK_GUARD
+uint32_t expected_guard_word(const rtos::Thread& t, unsigned index) {
+#if RTOS_INTEGRITY_CHECK
+    return rtos::integrity::stack_guard_word(t, index);
+#else
+    (void)t;
+    (void)index;
+    return guard_value;
+#endif
+}
+#endif
+
+#if RTOS_STACK_GUARD || RTOS_INTEGRITY_CHECK
+void write_stack_guard(rtos::Thread& t) {
+#if RTOS_STACK_GUARD
+    auto* words = reinterpret_cast<uint32_t*>(t.stack_begin);
+    for (unsigned i = 0; i < (RTOS_HW_PROTECT ? 8u : 4u); ++i) {
+        words[i] = expected_guard_word(t, i);
+    }
+#else
+    (void)t;
+#endif
+}
+#endif
+
 bool guard_ok(const rtos::Thread& t) {
 #if RTOS_STACK_GUARD
     auto* words = reinterpret_cast<const volatile uint32_t*>(t.stack_begin);
-    for (unsigned i = 0; i < (RTOS_HW_PROTECT ? 8u : 4u); ++i) if (words[i] != guard_value) return false;
+    for (unsigned i = 0; i < (RTOS_HW_PROTECT ? 8u : 4u); ++i) {
+        if (words[i] != expected_guard_word(t, i)) return false;
+    }
     return true;
 #else
     (void)t;
@@ -365,7 +427,11 @@ void initialize(rtos::Thread& t, rtos::Entry e, void* arg, uint8_t priority,
 #if RTOS_SYNC
     t.effective_priority = priority;
 #endif
+#if RTOS_THREAD_NAMES
     t.name = name;
+#else
+    (void)name;
+#endif
     t.stack_begin = reinterpret_cast<uintptr_t>(stack);
     t.stack_bytes = bytes;
 #if RTOS_METRICS
@@ -377,19 +443,17 @@ void initialize(rtos::Thread& t, rtos::Entry e, void* arg, uint8_t priority,
     t.slice_cycles = 0;
 #endif
 #if RTOS_STACK_GUARD
-    if (!RTOS_HW_PROTECT || !local().running)
-        for (unsigned i = 0; i < (RTOS_HW_PROTECT ? 8u : 4u); ++i)
-            static_cast<uint32_t*>(stack)[i] = guard_value;
+    if (!RTOS_HW_PROTECT || !local().running) write_stack_guard(t);
 #endif
 #if RTOS_INTEGRITY_CHECK
-    seal_thread(t);
+    seal_thread_with_frame(t);
 #endif
 }
 
 #if RTOS_METRICS || RTOS_BUDGET_WATCHDOG
-void account(uint64_t now) {
+void account(rtos::TimeCycles now) {
     // Snapshot and trap callers both mask IRQs. Account once to avoid double counting.
-    const uint64_t delta = now - local().last_account;
+    const uint64_t delta = static_cast<uint64_t>(static_cast<rtos::TimeCycles>(now - local().last_account));
     if (local().current) {
 #if RTOS_METRICS
         local().current->runtime_cycles += delta;
@@ -559,7 +623,12 @@ Result restart(Thread& t) {
     if (t.user) return Result::invalid;
 #endif
     if (t.generation == UINT32_MAX) return Result::overflow;
-    if (!detail::recycle(t,t.entry,t.argument,t.priority,t.name)) return Result::busy;
+#if RTOS_THREAD_NAMES
+    const char* saved_name = t.name;
+#else
+    const char* saved_name = nullptr;
+#endif
+    if (!detail::recycle(t,t.entry,t.argument,t.priority,saved_name)) return Result::busy;
     lock.changed();
     return Result::ok;
 }
@@ -613,7 +682,7 @@ bool create_user(Thread& t, UserEntry e, uint32_t argument, uint8_t priority,
     f[16] = pc & ~uintptr_t(1);
 #endif
 #if RTOS_INTEGRITY_CHECK
-    seal_thread(t);
+    seal_thread_with_frame(t);
 #endif
     return true;
 }
@@ -667,7 +736,7 @@ bool register_hooks(KernelHooks value) {
     return true;
 }
 
-uint64_t timer_cycles() { Lock lock; return time_now(); }
+TimeCycles timer_cycles() { Lock lock; return time_now(); }
 
 #if RTOS_SYNC
 bool abort_wait(Thread& t) {
@@ -729,7 +798,7 @@ bool register_budget_fault_hook(BudgetFaultHook hook) {
 #endif
 }
 
-[[noreturn]] void start(uint32_t hz, uint32_t tick_hz) {
+[[noreturn]] RTOS_NO_STACK_PROTECTOR void start(uint32_t hz, uint32_t tick_hz) {
     // First dispatch runs from the boot stack with current==nullptr. Its bootstrap
     // frame is discarded; application stacks already hold synthesized entry frames.
     (void)port::mask_interrupts();
@@ -746,6 +815,25 @@ bool register_budget_fault_hook(BudgetFaultHook hook) {
     local().clock_hz = hz;
     local().running = true;
     port::install_vector();
+    const auto now = time_now();
+#if RTOS_INTEGRITY_CHECK
+    if (cpu_id() == 0) {
+        integrity::reseed(static_cast<uint64_t>(now) ^ (uint64_t{hz} << 32) ^ tick_hz);
+#if RTOS_BUILD_FIRMWARE && RTOS_STACK_PROTECTOR
+        const uintptr_t g = integrity::cookie_ptr() << 8;
+        __stack_chk_guard = g ? g : static_cast<uintptr_t>(0x00A5C35Au);
+#endif
+        for (size_t i = 0; i < registry().count; ++i) {
+            write_stack_guard(*registry().threads[i]);
+        }
+    }
+    write_stack_guard(local().idle_thread);
+#elif RTOS_BUILD_FIRMWARE && RTOS_STACK_PROTECTOR
+    if (cpu_id() == 0) {
+        const uintptr_t g = (static_cast<uintptr_t>(now) ^ (static_cast<uintptr_t>(hz) << 8)) << 8;
+        __stack_chk_guard = g ? g : static_cast<uintptr_t>(0x00A5C35Au);
+    }
+#endif
 #if RTOS_MT2_BANKS
     // Consume the synthesized frames before the stacks become live. The
     // hardware now owns the continuation, including the interrupted MIE.
@@ -767,7 +855,6 @@ bool register_budget_fault_hook(BudgetFaultHook hook) {
     if (!port::lock_guards(registry(), local().idle_thread)) stop();
 #endif
 #endif
-    const auto now = time_now();
 #if RTOS_METRICS || RTOS_BUDGET_WATCHDOG
     local().boot_time = local().last_account = now;
 #endif
@@ -808,13 +895,13 @@ bool register_budget_fault_hook(BudgetFaultHook hook) {
 #endif
 #if RTOS_INTEGRITY_CHECK
     if (cpu_id() == 0) {
-        integrity::reseed(now ^ (uint64_t{hz} << 32) ^ tick_hz);
         for (size_t i = 0; i < registry().count; ++i) {
-            seal_thread(*registry().threads[i]);
+            seal_thread_with_frame(*registry().threads[i]);
         }
+        integrity::run_and_clear_reseal_hooks();
         seal_registry(registry());
     }
-    seal_thread(local().idle_thread);
+    seal_thread_with_frame(local().idle_thread);
     seal_cpu(local());
 #endif
     port::reschedule();
@@ -1169,7 +1256,11 @@ SystemInfo snapshot(ThreadInfo* output, size_t capacity) {
         row.fault_address = t.fault_address;
         row.fault_address_valid = t.fault_address_valid;
 #endif
+#if RTOS_THREAD_NAMES
         row.name = t.name;
+#else
+        row.name = nullptr;
+#endif
         row.state = t.state;
         row.priority = t.priority;
         row.effective_priority = detail::Scheduler::priority(t);
@@ -1339,7 +1430,7 @@ extern "C" uint32_t* rtos_trap(uint32_t* frame, uint32_t cause) {
         if (frame) {
             local().current->context = frame;
 #if RTOS_INTEGRITY_CHECK
-            seal_thread(*local().current);
+            seal_thread_with_frame(*local().current);
 #endif
         }
         if (!guard_ok(*local().current)) stop(rtos::FaultKind::stack_guard, cause, local().current);
@@ -1386,6 +1477,9 @@ extern "C" uint32_t* rtos_trap(uint32_t* frame, uint32_t cause) {
 #if RTOS_USER_MODE
             if (user) rotate = user_call(*interrupted, frame);
 #endif
+#if RTOS_INTEGRITY_CHECK
+            seal_thread_with_frame(*local().current);
+#endif
         }
 #if RTOS_TICKLESS
         if (local().tickless_armed) {
@@ -1393,7 +1487,7 @@ extern "C" uint32_t* rtos_trap(uint32_t* frame, uint32_t cause) {
             const auto elapsed = rtos::detail::elapsed_ticks(now, local().deadline, local().period);
             if (elapsed > 0x7fffffffu) stop(rtos::FaultKind::clock_overrun, cause, local().current);
             if (elapsed > 0) {
-                local().deadline += elapsed * local().period;
+                local().deadline += static_cast<rtos::TimeCycles>(elapsed) * local().period;
                 registry().advance(static_cast<rtos::Tick>(elapsed));
             }
             local().tickless_armed = false;
@@ -1410,12 +1504,13 @@ extern "C" uint32_t* rtos_trap(uint32_t* frame, uint32_t cause) {
         // Fail closed if masking exceeded the wrap-safe sleep comparison horizon.
         if (elapsed > 0x7fffffffu) stop(rtos::FaultKind::clock_overrun, cause, local().current);
 #if defined(RTOS_ARM_STRESS_WITNESS) && RTOS_ARM_STRESS_WITNESS
-        rtos_arm_stress_tick(frame, elapsed);
+        rtos_arm_stress_tick(frame, static_cast<uint64_t>(elapsed));
 #endif
 #if defined(RTOS_Z80_STRESS_WITNESS) && RTOS_Z80_STRESS_WITNESS
-        rtos_z80_stress_tick(frame, elapsed);
+        rtos_z80_stress_tick(frame, static_cast<uint64_t>(elapsed));
 #endif
-        local().deadline += (elapsed == 1u) ? uint64_t{local().period} : elapsed * local().period;
+        local().deadline += (elapsed == 1u) ? rtos::TimeCycles{local().period}
+                                            : static_cast<rtos::TimeCycles>(elapsed) * local().period;
 #if RTOS_SMP
         // Per-CPU preemption timers share one logical timebase.
         const auto global_ticks = rtos::detail::elapsed_ticks(now, shared_deadline, local().period);
@@ -1438,7 +1533,7 @@ extern "C" uint32_t* rtos_trap(uint32_t* frame, uint32_t cause) {
             const auto elapsed = rtos::detail::elapsed_ticks(now, local().deadline, local().period);
             if (elapsed > 0x7fffffffu) stop(rtos::FaultKind::clock_overrun, cause, local().current);
             if (elapsed > 0) {
-                local().deadline += elapsed * local().period;
+                local().deadline += static_cast<rtos::TimeCycles>(elapsed) * local().period;
                 registry().advance(static_cast<rtos::Tick>(elapsed));
             }
             local().tickless_armed = false;
@@ -1587,6 +1682,7 @@ extern "C" uint32_t* rtos_trap(uint32_t* frame, uint32_t cause) {
     if (!next) next = &local().idle_thread;
 #if RTOS_INTEGRITY_CHECK
     verify_thread(*next, cause);
+    verify_thread_frame(*next, cause);
 #endif
     if (!guard_ok(*next)) stop(rtos::FaultKind::stack_guard, cause, next);
 #if RTOS_STARVATION_TICKS
@@ -1686,10 +1782,17 @@ void critical_leave(uintptr_t state) {
     stop(kind, 0u, culprit);
 }
 void integrity_reseal_thread(Thread& t) {
-    seal_thread(t);
+    if (t.integrity_tag != 0u) {
+        t.integrity_tag = integrity::compute_thread_tag(t);
+    }
 }
 #endif
 }
+#if RTOS_BUILD_FIRMWARE && RTOS_STACK_PROTECTOR
+extern "C" [[noreturn]] __attribute__((used)) RTOS_NO_STACK_PROTECTOR void __stack_chk_fail(void) {
+    stop(rtos::FaultKind::stack_guard, 0x535350u, local().current);
+}
+#endif
 #if RTOS_SYNC
 namespace rtos::detail {
 Thread* calling_thread() { return local().running && !local().handling_interrupt && local().current != &local().idle_thread ? local().current : nullptr; }

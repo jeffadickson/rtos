@@ -47,6 +47,7 @@ inline void idle() { asm volatile("wfi" ::: "memory"); }
 }
 
 /// Coherent lock-free 64-bit read of RP2350 TIMER0 (1 MHz monotonic).
+#if RTOS_TIMER_64
 inline uint64_t time_now() {
     uint32_t hi, lo, hi2;
     do {
@@ -78,6 +79,29 @@ inline void arm(uint64_t deadline) {
         rp2350::reg32(alarm_reg) = static_cast<uint32_t>(check + 2u);
     }
 }
+#else
+inline uint32_t time_now() { return rp2350::reg32(rp2350::kTimer0RawL); }
+
+constexpr uint32_t max_tickless_cycles() { return 0x3FFFFFFFu; }
+
+inline void arm(uint32_t deadline) {
+    const unsigned cpu = cpu_id();
+    const uint32_t bit = 1u << cpu;
+    const uintptr_t alarm_reg = rp2350::kTimer0Alarm0 + cpu * 4u;
+    rp2350::reg32(rp2350::kTimer0Intr) = bit;
+    const uint32_t now = time_now();
+    const int32_t diff = static_cast<int32_t>(deadline - now);
+    uint32_t span = (diff > 2) ? static_cast<uint32_t>(diff) : 2u;
+    if (span > max_tickless_cycles()) span = max_tickless_cycles();
+    const uint32_t target = now + span;
+    rp2350::reg32(alarm_reg) = target;
+    asm volatile("dsb\nisb" ::: "memory");
+    const uint32_t check = time_now();
+    if (static_cast<int32_t>(target - check) <= 0) {
+        rp2350::reg32(alarm_reg) = check + 2u;
+    }
+}
+#endif
 
 /// Initial integer exception frame: BASEPRI, EXC_RETURN, r4..r11, HW r0..r3/r12/lr/pc/xPSR.
 inline uint32_t* initialize_context(void* stack, size_t bytes, void (*entry)()) {
@@ -87,6 +111,10 @@ inline uint32_t* initialize_context(void* stack, size_t bytes, void (*entry)()) 
     frame[16] = reinterpret_cast<uintptr_t>(entry) & ~uintptr_t(1u);
     frame[17] = 0x01000000u; // Thumb state.
     return frame;
+}
+constexpr size_t saved_frame_words() { return 18u; }
+inline uintptr_t frame_return_address(const uint32_t* frame) {
+    return static_cast<uintptr_t>(frame[16]);
 }
 
 #define RTOS_NVIC_LINES 52

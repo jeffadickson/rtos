@@ -148,6 +148,15 @@ static_assert(!RTOS_STARVATION_TICKS || RTOS_TRACE, "Ready wait alerts require R
 #ifndef RTOS_INTEGRITY_CHECK
 #define RTOS_INTEGRITY_CHECK 0
 #endif
+#ifndef RTOS_TIMER_64
+#define RTOS_TIMER_64 1
+#endif
+#ifndef RTOS_THREAD_NAMES
+#define RTOS_THREAD_NAMES 1
+#endif
+#ifndef RTOS_STACK_PROTECTOR
+#define RTOS_STACK_PROTECTOR 0
+#endif
 
 static_assert(RTOS_FLIGHT_BUILD == 0 || RTOS_FLIGHT_BUILD == 1);
 static_assert(RTOS_BOOT == 0 || RTOS_BOOT == 1);
@@ -164,6 +173,9 @@ static_assert(RTOS_CAMEO_EMBED == 0 || RTOS_CAMEO_EMBED == 1);
 static_assert(RTOS_ELF_LOADER == 0 || RTOS_ELF_LOADER == 1);
 static_assert(RTOS_AMP == 0 || RTOS_AMP == 1);
 static_assert(RTOS_INTEGRITY_CHECK == 0 || RTOS_INTEGRITY_CHECK == 1);
+static_assert(RTOS_TIMER_64 == 0 || RTOS_TIMER_64 == 1);
+static_assert(RTOS_THREAD_NAMES == 0 || RTOS_THREAD_NAMES == 1);
+static_assert(RTOS_STACK_PROTECTOR == 0 || RTOS_STACK_PROTECTOR == 1);
 
 #ifndef RTOS_USER_MODE
 #define RTOS_USER_MODE 0
@@ -181,6 +193,8 @@ static_assert(!RTOS_USER_IO || RTOS_USER_MODE, "Scalar user I/O requires user mo
 static_assert(RTOS_CPU_COUNT == 1 || RTOS_CPU_COUNT == 2);
 static_assert(RTOS_SMP == 0 || RTOS_SMP == 1);
 static_assert(!RTOS_SMP || RTOS_CPU_COUNT == 2);
+static_assert(RTOS_TIMER_64 || (!RTOS_HW_SCHED && !RTOS_SMP),
+              "32-bit timer mode targets single-core software scheduling");
 static_assert(RTOS_CPU_COUNT == 1 || (!RTOS_FLIGHT_BUILD && !RTOS_HW_SCHED &&
               !RTOS_TICKLESS && (!RTOS_HW_PROTECT || RTOS_USER_MODE)), "Unsupported multicore profile");
 

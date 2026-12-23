@@ -37,6 +37,7 @@ inline void idle() { asm volatile("wfi" ::: "memory"); }
     for (;;) asm volatile("wfi" ::: "memory");
 }
 
+#if RTOS_TIMER_64
 inline uint64_t time_now() {
     uint32_t hi1 = 0u, lo = 0u, hi2 = 0u;
     do {
@@ -58,6 +59,30 @@ inline void arm(uint64_t deadline) {
     mcxn947::reg32(mcxn947::kSysTickRvr) = static_cast<uint32_t>(reload - 1u);
     mcxn947::reg32(mcxn947::kSysTickCvr) = 0u;
 }
+#else
+inline uint32_t time_now() {
+    uint32_t hi1 = 0u, lo = 0u, hi2 = 0u;
+    do {
+        hi1 = mcxn947::reg32(mcxn947::kOstimerEvHi);
+        lo  = mcxn947::reg32(mcxn947::kOstimerEvLo);
+        hi2 = mcxn947::reg32(mcxn947::kOstimerEvHi);
+    } while (hi1 != hi2);
+    return static_cast<uint32_t>(mcxn947::gray_to_bin64((uint64_t(hi1 & 0x3FFu) << 32) | uint64_t(lo)));
+}
+
+constexpr uint32_t max_tickless_cycles() { return 0x7FFFFFFFu; }
+
+inline void arm(uint32_t deadline) {
+    const uint32_t now = time_now();
+    const int32_t diff = static_cast<int32_t>(deadline - now);
+    const uint32_t delta_us = (diff > 0) ? static_cast<uint32_t>(diff) : 1u;
+    constexpr uint32_t kScale = mcxn947::kCoreClockHz / mcxn947::kOstimerHz;
+    uint32_t reload = (delta_us > (0x00FFFFFFu / kScale)) ? 0x00FFFFFFu : (delta_us * kScale);
+    if (reload == 0u) reload = 1u;
+    mcxn947::reg32(mcxn947::kSysTickRvr) = reload - 1u;
+    mcxn947::reg32(mcxn947::kSysTickCvr) = 0u;
+}
+#endif
 
 inline uint32_t* initialize_context(void* stack, size_t bytes, void (*entry)()) {
     const uintptr_t top = (reinterpret_cast<uintptr_t>(stack) + bytes) & ~uintptr_t(7u);
@@ -68,6 +93,10 @@ inline uint32_t* initialize_context(void* stack, size_t bytes, void (*entry)()) 
     frame[16] = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(entry));
     frame[17] = 0x01000000u; // xPSR Thumb bit
     return frame;
+}
+constexpr size_t saved_frame_words() { return 18u; }
+inline uintptr_t frame_return_address(const uint32_t* frame) {
+    return static_cast<uintptr_t>(frame[16]);
 }
 
 inline void install_vector() {

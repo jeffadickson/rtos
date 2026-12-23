@@ -38,6 +38,7 @@ inline void idle() { asm volatile("wfi" ::: "memory"); }
 }
 
 /// Read coherent 64-bit GTC0 monotonic counter (200 MHz).
+#if RTOS_TIMER_64
 inline uint64_t time_now() {
     uint32_t hi1 = 0u, lo = 0u, hi2 = 0u;
     do {
@@ -64,6 +65,26 @@ inline void arm(uint64_t deadline) {
     am243x::reg32(tbase + am243x::kTimerTcrr) = load;
     am243x::reg32(tbase + am243x::kTimerTclr) = 0x01u; // ST = 1 (one-shot)
 }
+#else
+inline uint32_t time_now() { return am243x::reg32(am243x::kGtcCntCvLo); }
+
+constexpr uint32_t max_tickless_cycles() { return 0x7FFFFFFFu; }
+
+inline void arm(uint32_t deadline) {
+    const unsigned cpu = cpu_id();
+    const uintptr_t tbase = (cpu == 0u) ? am243x::kTimer0Base : am243x::kTimer1Base;
+    am243x::reg32(tbase + am243x::kTimerIrqSts) = am243x::kTimerOvfBit;
+    am243x::reg32(tbase + am243x::kTimerIrqEoi) = 0u;
+    const uint32_t now = time_now();
+    const int32_t diff = static_cast<int32_t>(deadline - now);
+    const uint32_t span = (diff > 0) ? static_cast<uint32_t>(diff) : 200u;
+    const uint32_t load = 0xFFFFFFFFu - span;
+    am243x::reg32(tbase + am243x::kTimerTclr) = 0u;
+    am243x::reg32(tbase + am243x::kTimerTldr) = load;
+    am243x::reg32(tbase + am243x::kTimerTcrr) = load;
+    am243x::reg32(tbase + am243x::kTimerTclr) = 0x01u;
+}
+#endif
 
 inline uint32_t* initialize_context(void* stack, size_t bytes, void (*entry)()) {
     const uintptr_t top = (reinterpret_cast<uintptr_t>(stack) + bytes) & ~uintptr_t(7u);
@@ -73,6 +94,10 @@ inline uint32_t* initialize_context(void* stack, size_t bytes, void (*entry)()) 
     frame[14] = static_cast<uint32_t>(addr & ~uintptr_t(1u));
     frame[15] = (addr & 1u) ? 0x7Fu : 0x5Fu; // SYS mode, FIQ masked, IRQ live, Thumb if bit 0 set
     return frame;
+}
+constexpr size_t saved_frame_words() { return 16u; }
+inline uintptr_t frame_return_address(const uint32_t* frame) {
+    return static_cast<uintptr_t>(frame[14]);
 }
 
 inline void install_vector() {

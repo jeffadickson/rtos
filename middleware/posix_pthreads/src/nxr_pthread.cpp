@@ -36,6 +36,9 @@ struct ThreadNode {
     bool detached;
     bool finished;
     bool joined;
+#if RTOS_INTEGRITY_CHECK
+    uintptr_t mangled_entry;
+#endif
     uint32_t integrity_tag;
 };
 
@@ -79,6 +82,35 @@ static_assert(NXR_PTHREAD_MAX_THREADS <= 32, "g_join_events supports at most 32 
 constinit rtos::EventFlags g_join_events{};
 
 #if RTOS_INTEGRITY_CHECK
+uint32_t tag_thread_node(const ThreadNode& n) {
+    uint32_t h = rtos::integrity::g_cookie;
+    h = rtos::integrity::mix_ptr(h, reinterpret_cast<uintptr_t>(&n));
+    h = rtos::integrity::mix_ptr(h, n.mangled_entry);
+    h = rtos::integrity::mix_ptr(h, reinterpret_cast<uintptr_t>(n.arg));
+    h = rtos::integrity::mix32(h, static_cast<uint32_t>(n.slot));
+    h = rtos::integrity::mix32(h, (n.used ? 2u : 0u) | (n.detached ? 1u : 0u));
+    return rtos::integrity::finish(h);
+}
+void seal_thread_node(ThreadNode& n) {
+    n.mangled_entry = rtos::integrity::mangle_fn(n.entry);
+    n.integrity_tag = tag_thread_node(n);
+}
+void check_thread_node(const ThreadNode& n) {
+    if (n.integrity_tag == 0u) return;
+    if (!rtos::integrity::verify_fn(n.entry, n.mangled_entry)) {
+        rtos::detail::integrity_fault(rtos::FaultKind::pointer_corrupt, &n.tcb);
+    }
+    if (tag_thread_node(n) != n.integrity_tag) {
+        rtos::detail::integrity_fault(rtos::FaultKind::control_block_corrupt, &n.tcb);
+    }
+}
+void reseal_posix_threads() noexcept {
+    for (int i = 0; i < NXR_PTHREAD_MAX_THREADS; ++i) {
+        if (g_thread_slot_used[i] && g_thread_slots[i] && g_thread_slots[i]->used) {
+            seal_thread_node(*g_thread_slots[i]);
+        }
+    }
+}
 uint32_t tag_mutex(const nxr_pthread_mutex_t& m) {
     uint32_t h = rtos::integrity::g_cookie;
     h = rtos::integrity::mix_ptr(h, reinterpret_cast<uintptr_t>(&m));
@@ -87,6 +119,41 @@ uint32_t tag_mutex(const nxr_pthread_mutex_t& m) {
     h = rtos::integrity::mix32(h, static_cast<uint32_t>(m.type));
     h = rtos::integrity::mix32(h, static_cast<uint32_t>(m.protocol));
     h = rtos::integrity::mix32(h, static_cast<uint32_t>(m.prioceiling));
+    return rtos::integrity::finish(h);
+}
+uint32_t tag_cond(const nxr_pthread_cond_t& c) {
+    uint32_t h = rtos::integrity::g_cookie;
+    h = rtos::integrity::mix_ptr(h, reinterpret_cast<uintptr_t>(&c));
+    h = rtos::integrity::mix32(h, c.magic);
+    h = rtos::integrity::mix32(h, static_cast<uint32_t>(c.guard_slot));
+    h = rtos::integrity::mix32(h, static_cast<uint32_t>(c.sem_slot));
+    return rtos::integrity::finish(h);
+}
+uint32_t tag_sem(const nxr_sem_t& s) {
+    uint32_t h = rtos::integrity::g_cookie;
+    h = rtos::integrity::mix_ptr(h, reinterpret_cast<uintptr_t>(&s));
+    h = rtos::integrity::mix32(h, s.magic);
+    h = rtos::integrity::mix32(h, static_cast<uint32_t>(s.slot));
+    h = rtos::integrity::mix32(h, s.max_value);
+    return rtos::integrity::finish(h);
+}
+uint32_t tag_fq(const nxr_pthread_fastqueue_t& q) {
+    uint32_t h = rtos::integrity::g_cookie;
+    h = rtos::integrity::mix_ptr(h, reinterpret_cast<uintptr_t>(&q));
+    h = rtos::integrity::mix32(h, q.magic);
+    h = rtos::integrity::mix32(h, static_cast<uint32_t>(q.lock_slot));
+    h = rtos::integrity::mix32(h, static_cast<uint32_t>(q.not_empty_slot));
+    h = rtos::integrity::mix32(h, static_cast<uint32_t>(q.not_full_slot));
+    h = rtos::integrity::mix_ptr(h, reinterpret_cast<uintptr_t>(q.buffer));
+    h = rtos::integrity::mix_ptr(h, static_cast<uintptr_t>(q.msg_size));
+    h = rtos::integrity::mix_ptr(h, static_cast<uintptr_t>(q.capacity));
+    return rtos::integrity::finish(h);
+}
+uint32_t tag_evf(const nxr_pthread_eventflags_t& e) {
+    uint32_t h = rtos::integrity::g_cookie;
+    h = rtos::integrity::mix_ptr(h, reinterpret_cast<uintptr_t>(&e));
+    h = rtos::integrity::mix32(h, e.magic);
+    h = rtos::integrity::mix32(h, static_cast<uint32_t>(e.slot));
     return rtos::integrity::finish(h);
 }
 uint32_t tag_pool(const nxr_pthread_mempool_t& p) {
@@ -106,17 +173,59 @@ void check_mutex_tag(const nxr_pthread_mutex_t& m) {
         rtos::detail::integrity_fault(rtos::FaultKind::control_block_corrupt, nullptr);
     }
 }
+void check_cond_tag(nxr_pthread_cond_t& c) {
+    if (!rtos::integrity::g_reseeded) return;
+    if (c.integrity_tag == 0u) { c.integrity_tag = tag_cond(c); return; }
+    if (tag_cond(c) != c.integrity_tag) {
+        rtos::detail::integrity_fault(rtos::FaultKind::control_block_corrupt, nullptr);
+    }
+}
+void check_sem_tag(nxr_sem_t& s) {
+    if (!rtos::integrity::g_reseeded) return;
+    if (s.integrity_tag == 0u) { s.integrity_tag = tag_sem(s); return; }
+    if (tag_sem(s) != s.integrity_tag) {
+        rtos::detail::integrity_fault(rtos::FaultKind::control_block_corrupt, nullptr);
+    }
+}
+void check_fq_tag(nxr_pthread_fastqueue_t& q) {
+    if (!rtos::integrity::g_reseeded) return;
+    if (q.integrity_tag == 0u) { q.integrity_tag = tag_fq(q); return; }
+    if (tag_fq(q) != q.integrity_tag) {
+        rtos::detail::integrity_fault(rtos::FaultKind::control_block_corrupt, nullptr);
+    }
+}
+void check_evf_tag(nxr_pthread_eventflags_t& e) {
+    if (!rtos::integrity::g_reseeded) return;
+    if (e.integrity_tag == 0u) { e.integrity_tag = tag_evf(e); return; }
+    if (tag_evf(e) != e.integrity_tag) {
+        rtos::detail::integrity_fault(rtos::FaultKind::control_block_corrupt, nullptr);
+    }
+}
 void check_pool_tag(const nxr_pthread_mempool_t& p) {
     if (tag_pool(p) != p.integrity_tag) {
         rtos::detail::integrity_fault(rtos::FaultKind::control_block_corrupt, nullptr);
     }
 }
 void seal_mutex(nxr_pthread_mutex_t& m) { m.integrity_tag = tag_mutex(m); }
+void seal_cond(nxr_pthread_cond_t& c) { c.integrity_tag = rtos::integrity::g_reseeded ? tag_cond(c) : 0u; }
+void seal_sem(nxr_sem_t& s) { s.integrity_tag = rtos::integrity::g_reseeded ? tag_sem(s) : 0u; }
+void seal_fq(nxr_pthread_fastqueue_t& q) { q.integrity_tag = rtos::integrity::g_reseeded ? tag_fq(q) : 0u; }
+void seal_evf(nxr_pthread_eventflags_t& e) { e.integrity_tag = rtos::integrity::g_reseeded ? tag_evf(e) : 0u; }
 void seal_pool(nxr_pthread_mempool_t& p) { p.integrity_tag = tag_pool(p); }
 #else
+void seal_thread_node(ThreadNode&) {}
+void check_thread_node(const ThreadNode&) {}
 void check_mutex_tag(const nxr_pthread_mutex_t&) {}
+void check_cond_tag(nxr_pthread_cond_t&) {}
+void check_sem_tag(nxr_sem_t&) {}
+void check_fq_tag(nxr_pthread_fastqueue_t&) {}
+void check_evf_tag(nxr_pthread_eventflags_t&) {}
 void check_pool_tag(const nxr_pthread_mempool_t&) {}
 void seal_mutex(nxr_pthread_mutex_t&) {}
+void seal_cond(nxr_pthread_cond_t&) {}
+void seal_sem(nxr_sem_t&) {}
+void seal_fq(nxr_pthread_fastqueue_t&) {}
+void seal_evf(nxr_pthread_eventflags_t&) {}
 void seal_pool(nxr_pthread_mempool_t&) {}
 #endif
 
@@ -290,6 +399,8 @@ void finish_thread(ThreadNode* node, void* retval) {
 
 void thread_trampoline(void* raw) {
     auto* node = static_cast<ThreadNode*>(raw);
+    if (!node) rtos::exit();
+    check_thread_node(*node);
     void* res = node->entry ? node->entry(node->arg) : nullptr;
     finish_thread(node, res);
 }
@@ -465,6 +576,12 @@ int nxr_pthread_create(nxr_pthread_t* thread, const nxr_pthread_attr_t* attr,
             return NXR_EINVAL;
         }
     }
+    seal_thread_node(*node);
+#if RTOS_INTEGRITY_CHECK
+    if (!rtos::integrity::g_reseeded) {
+        (void)rtos::integrity::register_reseal_hook(&reseal_posix_threads);
+    }
+#endif
     *thread = node;
     return 0;
 }
@@ -472,6 +589,7 @@ int nxr_pthread_create(nxr_pthread_t* thread, const nxr_pthread_attr_t* attr,
 int nxr_pthread_join(nxr_pthread_t thread, void** retval) {
     auto* node = static_cast<ThreadNode*>(thread);
     if (!node || node->slot < 0 || node->slot >= NXR_PTHREAD_MAX_THREADS) return NXR_ESRCH;
+    check_thread_node(*node);
     if (node->detached || node->joined) return NXR_EINVAL;
     if (node == static_cast<ThreadNode*>(nxr_pthread_self())) return NXR_EDEADLK;
     const uint32_t bit = 1u << static_cast<unsigned>(node->slot);
@@ -486,17 +604,22 @@ int nxr_pthread_join(nxr_pthread_t thread, void** retval) {
     node->joined = true;
     free_thread_slot(node->slot);
     node->used = false;
+    node->integrity_tag = 0u;
     return 0;
 }
 
 int nxr_pthread_detach(nxr_pthread_t thread) {
     auto* node = static_cast<ThreadNode*>(thread);
     if (!node || !node->used) return NXR_ESRCH;
+    check_thread_node(*node);
     if (node->detached) return NXR_EINVAL;
     node->detached = true;
     if (node->finished) {
         free_thread_slot(node->slot);
         node->used = false;
+        node->integrity_tag = 0u;
+    } else {
+        seal_thread_node(*node);
     }
     return 0;
 }
@@ -703,21 +826,26 @@ int nxr_pthread_cond_init(nxr_pthread_cond_t* cond, const nxr_pthread_condattr_t
     cond->magic = kMagicCond;
     cond->guard_slot = gs;
     cond->sem_slot = ss;
+    seal_cond(*cond);
     return 0;
 }
 
 int nxr_pthread_cond_destroy(nxr_pthread_cond_t* cond) {
     if (!cond || cond->magic != kMagicCond) return NXR_EINVAL;
+    check_cond_tag(*cond);
     if (cond->waiters > 0u) return NXR_EBUSY;
     free_sem_slot(cond->sem_slot);
     free_mtx_slot(cond->guard_slot);
     cond->magic = 0u;
+    cond->integrity_tag = 0u;
     return 0;
 }
 
 static int cond_wait_impl(nxr_pthread_cond_t* cond, nxr_pthread_mutex_t* mutex,
                           bool timed, const nxr_timespec_t* abstime) {
     if (!cond || cond->magic != kMagicCond || !mutex || mutex->magic != kMagicMutex) return NXR_EINVAL;
+    check_cond_tag(*cond);
+    check_mutex_tag(*mutex);
     const rtos::Tick wait_ticks = timed ? abstime_to_ticks(abstime) : rtos::MaxWait;
     if (g_mtx_pool[cond->guard_slot].lock(rtos::MaxWait) != rtos::Result::ok) return NXR_EBUSY;
     cond->waiters++;
@@ -755,6 +883,7 @@ int nxr_pthread_cond_timedwait(nxr_pthread_cond_t* cond, nxr_pthread_mutex_t* mu
 
 int nxr_pthread_cond_signal(nxr_pthread_cond_t* cond) {
     if (!cond || cond->magic != kMagicCond) return NXR_EINVAL;
+    check_cond_tag(*cond);
     if (g_mtx_pool[cond->guard_slot].lock(rtos::MaxWait) != rtos::Result::ok) return NXR_EBUSY;
     if (cond->waiters > 0u) {
         cond->waiters--;
@@ -766,6 +895,7 @@ int nxr_pthread_cond_signal(nxr_pthread_cond_t* cond) {
 
 int nxr_pthread_cond_broadcast(nxr_pthread_cond_t* cond) {
     if (!cond || cond->magic != kMagicCond) return NXR_EINVAL;
+    check_cond_tag(*cond);
     if (g_mtx_pool[cond->guard_slot].lock(rtos::MaxWait) != rtos::Result::ok) return NXR_EBUSY;
     const uint32_t n = cond->waiters;
     cond->waiters = 0u;
@@ -786,38 +916,46 @@ int nxr_sem_init(nxr_sem_t* sem, int, unsigned int value) {
     sem->magic = kMagicSem;
     sem->slot = slot;
     sem->max_value = UINT32_MAX;
+    seal_sem(*sem);
     return 0;
 }
 
 int nxr_sem_destroy(nxr_sem_t* sem) {
     if (!sem || sem->magic != kMagicSem) return NXR_EINVAL;
+    check_sem_tag(*sem);
     free_sem_slot(sem->slot);
     sem->magic = 0u;
+    sem->integrity_tag = 0u;
     return 0;
 }
 
 int nxr_sem_wait(nxr_sem_t* sem) {
     if (!sem || sem->magic != kMagicSem) return NXR_EINVAL;
+    check_sem_tag(*sem);
     return sem_slot_wait(sem->slot, false, rtos::MaxWait);
 }
 
 int nxr_sem_trywait(nxr_sem_t* sem) {
     if (!sem || sem->magic != kMagicSem) return NXR_EINVAL;
+    check_sem_tag(*sem);
     return sem_slot_wait(sem->slot, true, rtos::NoWait);
 }
 
 int nxr_sem_timedwait(nxr_sem_t* sem, const nxr_timespec_t* abstime) {
     if (!sem || sem->magic != kMagicSem || !abstime) return NXR_EINVAL;
+    check_sem_tag(*sem);
     return sem_slot_wait(sem->slot, false, abstime_to_ticks(abstime));
 }
 
 int nxr_sem_post(nxr_sem_t* sem) {
     if (!sem || sem->magic != kMagicSem) return NXR_EINVAL;
+    check_sem_tag(*sem);
     return sem_slot_post(sem->slot);
 }
 
 int nxr_sem_getvalue(nxr_sem_t* sem, int* sval) {
     if (!sem || sem->magic != kMagicSem || !sval) return NXR_EINVAL;
+    check_sem_tag(*sem);
     rtos::detail::Critical lock;
     *sval = static_cast<int>(g_sem_meta[sem->slot].count);
     return 0;
@@ -884,20 +1022,24 @@ int nxr_pthread_fastqueue_create(nxr_pthread_fastqueue_t* fq, void* buffer,
     fq->buffer = static_cast<unsigned char*>(buffer);
     fq->msg_size = msg_size;
     fq->capacity = capacity;
+    seal_fq(*fq);
     return 0;
 }
 
 int nxr_pthread_fastqueue_destroy(nxr_pthread_fastqueue_t* fq) {
     if (!fq || fq->magic != kMagicFq) return NXR_EINVAL;
+    check_fq_tag(*fq);
     free_sem_slot(fq->not_full_slot);
     free_sem_slot(fq->not_empty_slot);
     free_mtx_slot(fq->lock_slot);
     fq->magic = 0u;
+    fq->integrity_tag = 0u;
     return 0;
 }
 
 static int fq_send_impl(nxr_pthread_fastqueue_t* fq, const void* msg, bool nonblock, rtos::Tick ticks) {
     if (!fq || fq->magic != kMagicFq || !msg) return NXR_EINVAL;
+    check_fq_tag(*fq);
     const int wr = sem_slot_wait(fq->not_full_slot, nonblock, ticks);
     if (wr != 0) return wr;
     if (g_mtx_pool[fq->lock_slot].lock(rtos::MaxWait) != rtos::Result::ok) return NXR_EBUSY;
@@ -911,6 +1053,7 @@ static int fq_send_impl(nxr_pthread_fastqueue_t* fq, const void* msg, bool nonbl
 
 static int fq_recv_impl(nxr_pthread_fastqueue_t* fq, void* msg, bool nonblock, rtos::Tick ticks) {
     if (!fq || fq->magic != kMagicFq || !msg) return NXR_EINVAL;
+    check_fq_tag(*fq);
     const int wr = sem_slot_wait(fq->not_empty_slot, nonblock, ticks);
     if (wr != 0) return wr;
     if (g_mtx_pool[fq->lock_slot].lock(rtos::MaxWait) != rtos::Result::ok) return NXR_EBUSY;
@@ -956,29 +1099,35 @@ int nxr_pthread_eventflags_create(nxr_pthread_eventflags_t* ev) {
     ev->slot = slot;
     /* Clear any stale bits from prior lifetime of this static slot. */
     (void)g_evf_pool[slot].clear(0xFFFFFFFFu);
+    seal_evf(*ev);
     return 0;
 }
 
 int nxr_pthread_eventflags_destroy(nxr_pthread_eventflags_t* ev) {
     if (!ev || ev->magic != kMagicEvf) return NXR_EINVAL;
+    check_evf_tag(*ev);
     free_evf_slot(ev->slot);
     ev->magic = 0u;
+    ev->integrity_tag = 0u;
     return 0;
 }
 
 int nxr_pthread_eventflags_set(nxr_pthread_eventflags_t* ev, uint32_t bits) {
     if (!ev || ev->magic != kMagicEvf || bits == 0u) return NXR_EINVAL;
+    check_evf_tag(*ev);
     return g_evf_pool[ev->slot].set(bits) == rtos::Result::ok ? 0 : NXR_EINVAL;
 }
 
 int nxr_pthread_eventflags_clear(nxr_pthread_eventflags_t* ev, uint32_t bits) {
     if (!ev || ev->magic != kMagicEvf || bits == 0u) return NXR_EINVAL;
+    check_evf_tag(*ev);
     return g_evf_pool[ev->slot].clear(bits) == rtos::Result::ok ? 0 : NXR_EINVAL;
 }
 
 static int evf_wait_impl(nxr_pthread_eventflags_t* ev, uint32_t requested,
                          uint32_t options, uint32_t* observed, rtos::Tick ticks) {
     if (!ev || ev->magic != kMagicEvf || requested == 0u || !observed) return NXR_EINVAL;
+    check_evf_tag(*ev);
     const bool all = (options & NXR_EVF_WAIT_ALL) != 0u;
     const bool clr = (options & NXR_EVF_CLEAR_ON_SUCCESS) != 0u;
     const rtos::Result r = g_evf_pool[ev->slot].wait(requested, *observed, ticks, all, clr);

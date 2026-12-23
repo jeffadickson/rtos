@@ -159,7 +159,7 @@ target_compile_definitions(preemption_threshold_test PRIVATE RTOS_TRACE=1 RTOS_R
 rtos_host_test(integrity_check_test NAME integrity_check SYNC SOURCES tests/integrity_check_test.cpp src/sync.cpp src/mutex.cpp)
 target_include_directories(integrity_check_test PRIVATE tests/port_model)
 target_compile_definitions(integrity_check_test PRIVATE RTOS_INTEGRITY_CHECK=1 RTOS_TRACE=1 RTOS_ROUND_ROBIN=1
-  RTOS_STACK_GUARD=1 RTOS_BUDGET_WATCHDOG=1 RTOS_POOL=1)
+  RTOS_STACK_GUARD=1 RTOS_BUDGET_WATCHDOG=1 RTOS_POOL=1 RTOS_WORKQUEUE=1)
 rtos_host_test(posix_pthreads_test NAME posix_pthreads SYNC SOURCES tests/posix_pthreads_test.cpp src/sync.cpp src/mutex.cpp)
 target_include_directories(posix_pthreads_test PRIVATE tests/port_model middleware/posix_pthreads/inc middleware/posix_pthreads/src)
 target_compile_definitions(posix_pthreads_test PRIVATE RTOS_INTEGRITY_CHECK=1 RTOS_TRACE=1 RTOS_ROUND_ROBIN=1 RTOS_STACK_GUARD=1)
@@ -167,6 +167,10 @@ rtos_host_test(kernel_coverage_test NAME kernel_coverage SYNC SOURCES tests/kern
 target_include_directories(kernel_coverage_test PRIVATE tests/port_model)
 target_compile_definitions(kernel_coverage_test PRIVATE RTOS_INTEGRITY_CHECK=1 RTOS_TRACE=1 RTOS_ROUND_ROBIN=1
   RTOS_STACK_GUARD=1 RTOS_BUDGET_WATCHDOG=1 RTOS_POOL=1)
+rtos_host_test(timer32_compact_test NAME timer32_compact SOURCES tests/timer32_compact_test.cpp)
+target_include_directories(timer32_compact_test PRIVATE tests/port_model)
+target_compile_definitions(timer32_compact_test PRIVATE RTOS_TIMER_64=0 RTOS_THREAD_NAMES=0
+  RTOS_METRICS=0 RTOS_STACK_GUARD=0 RTOS_ROUND_ROBIN=0)
 add_executable(tracex_test tests/tracex_test.cpp)
 target_link_libraries(tracex_test PRIVATE rtos_options)
 rtos_host_warnings(tracex_test)

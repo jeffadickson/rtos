@@ -31,6 +31,7 @@ inline void restore_interrupts(InterruptState previous){
 inline void idle(){asm volatile("wfi" ::: "memory");}
 /// Fail closed: disable all configurable exceptions via PRIMASK and remain halted.
 [[noreturn]] inline void halt(){asm volatile("cpsid i\ndsb\nisb" ::: "memory");for(;;)idle();}
+#if RTOS_TIMER_64
 inline uint32_t last_counter{};
 inline uint64_t counter_epoch{};
 /// CMSDK timer zero is a free-running 25 MHz downcounter, without its IRQ.
@@ -57,6 +58,25 @@ inline void arm(uint64_t deadline){
 }
 /// Maximum single tickless hardware sleep span in cycles (bounded safely below 24-bit SysTick reload).
 constexpr uint64_t max_tickless_cycles() { return 0x00f00000ULL; }
+#else
+inline uint32_t time_now(){
+    const uint32_t low=UINT32_MAX-*reinterpret_cast<volatile uint32_t*>(0x40000004);
+#if RTOS_ARM_STRESS_WITNESS
+    rtos_arm_stress_counter(uint64_t(low),low);
+#endif
+    return low;
+}
+inline void arm(uint32_t deadline){
+    const uint32_t now=time_now();
+    const int32_t diff=static_cast<int32_t>(deadline-now);
+    const uint32_t delta=diff>0?static_cast<uint32_t>(diff):0u;
+    const uint32_t remaining=delta>2u?delta:2u;
+    if(remaining>0x1000000u)halt();
+    auto* systick=reinterpret_cast<volatile uint32_t*>(0xe000e010);
+    systick[0]=0;systick[1]=remaining-1u;systick[2]=0;systick[0]=7;
+}
+constexpr uint32_t max_tickless_cycles() { return 0x00f00000u; }
+#endif
 /// Frame: BASEPRI, EXC_RETURN, r4..r11, then hardware r0..r3/r12/lr/pc/xPSR.
 inline uint32_t* initialize_context(void* stack,size_t bytes,void(*entry)()){
     auto* frame=reinterpret_cast<uint32_t*>(static_cast<char*>(stack)+bytes)-18;
@@ -65,6 +85,10 @@ inline uint32_t* initialize_context(void* stack,size_t bytes,void(*entry)()){
     frame[16]=reinterpret_cast<uintptr_t>(entry)&~uintptr_t(1);
     frame[17]=0x01000000u; // Thumb state; initial PSP has 8-byte alignment.
     return frame;
+}
+constexpr size_t saved_frame_words() { return 18u; }
+inline uintptr_t frame_return_address(const uint32_t* frame) {
+    return static_cast<uintptr_t>(frame[16]);
 }
 /// This BSP owns the vector table, CMSDK timer zero and SysTick exclusively.
 inline void install_vector(){

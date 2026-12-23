@@ -36,6 +36,13 @@ class WaitQueue {
     Thread* first_{};
     Thread* last_{};
     size_t count_{};
+#if RTOS_INTEGRITY_CHECK
+    mutable uintptr_t mangled_on_change_{};
+    mutable uint32_t integrity_tag_{};
+    uint32_t compute_integrity_tag() const;
+    void seal_integrity() const;
+    void verify_or_seal_integrity() const;
+#endif
 public:
     void* observer{};
     void (*on_change)(void*){};

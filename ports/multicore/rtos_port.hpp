@@ -73,6 +73,7 @@ inline void restore_interrupts(InterruptState mask) {
 }
 inline void idle() { asm volatile("wfi" ::: "memory"); }
 [[noreturn]] inline void halt() { mask_interrupts(); for (;;) idle(); }
+#if RTOS_TIMER_64
 inline uint64_t time_now() {
     uint64_t cycles;
     asm volatile("isb\nmrs %0,cntpct_el0" : "=r"(cycles));
@@ -81,6 +82,24 @@ inline uint64_t time_now() {
 inline void arm(uint64_t cycles) {
     asm volatile("msr cntp_cval_el0,%0\nisb" :: "r"(cycles) : "memory");
 }
+#else
+inline uint32_t time_now() {
+    uint64_t cycles;
+    asm volatile("isb\nmrs %0,cntpct_el0" : "=r"(cycles));
+    return static_cast<uint32_t>(cycles);
+}
+inline void arm(uint32_t deadline) {
+    uint64_t now;
+    asm volatile("isb\nmrs %0,cntpct_el0" : "=r"(now));
+    const uint32_t lo = static_cast<uint32_t>(now);
+    uint64_t hi = now >> 32;
+    const int32_t delta = static_cast<int32_t>(deadline - lo);
+    if (delta > 0 && deadline < lo) ++hi;
+    else if (delta < 0 && deadline > lo) --hi;
+    const uint64_t target = (hi << 32) | uint64_t(deadline);
+    asm volatile("msr cntp_cval_el0,%0\nisb" :: "r"(target) : "memory");
+}
+#endif
 inline volatile uint32_t& reg(uintptr_t address) {
     return *reinterpret_cast<volatile uint32_t*>(address);
 }
@@ -160,6 +179,10 @@ inline uint32_t* initialize_context(void* stack, size_t bytes, void (*entry)()) 
     frame[31]=reinterpret_cast<uintptr_t>(entry);
     frame[32]=0x345; // EL1h, IRQ enabled, debug/SError/FIQ masked.
     return reinterpret_cast<uint32_t*>(frame);
+}
+constexpr size_t saved_frame_words() { return 68u; }
+inline uintptr_t frame_return_address(const uint32_t* frame) {
+    return static_cast<uintptr_t>(reinterpret_cast<const uint64_t*>(frame)[31]);
 }
 }
 #endif

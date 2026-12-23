@@ -26,6 +26,7 @@ inline void restore_interrupts(InterruptState previous) { if(previous & 8) asm v
 inline void idle() { asm volatile("wfi"); }
 /// Fail closed: disable interrupts and remain in the hint loop forever.
 [[noreturn]] inline void halt() { (void)mask_interrupts(); for(;;) idle(); }
+#if RTOS_TIMER_64
 /// Read split MMIO high/low/high; retry on rollover to avoid a torn RV32 value.
 /// Board integration must provide accessible, ordered 32-bit timer registers.
 inline uint64_t time_now() {
@@ -45,6 +46,29 @@ inline void arm(uint64_t deadline) {
 }
 /// Maximum single tickless hardware sleep span in cycles (64-bit mtimecmp bounded to 32-bit span).
 constexpr uint64_t max_tickless_cycles() { return 0x7fffffffULL; }
+#else
+/// Read low 32 bits of MMIO mtime directly without 64-bit arithmetic.
+inline uint32_t time_now() {
+    auto* timer=reinterpret_cast<volatile uint32_t*>(RTOS_MTIME_ADDRESS);
+    return timer[0];
+}
+/// Project wrap-safe 32-bit deadline onto the current high 32-bit mtime epoch.
+inline void arm(uint32_t deadline) {
+    auto* timer=reinterpret_cast<volatile uint32_t*>(RTOS_MTIME_ADDRESS);
+    uint32_t hi,lo,again;
+    do { hi=timer[1]; lo=timer[0]; again=timer[1]; } while(hi!=again);
+    uint32_t cmp_hi=hi;
+    const int32_t delta=static_cast<int32_t>(deadline-lo);
+    if(delta>0 && deadline<lo) ++cmp_hi;
+    else if(delta<0 && deadline>lo) --cmp_hi;
+    auto* compare=reinterpret_cast<volatile uint32_t*>(RTOS_MTIMECMP_ADDRESS);
+#if RTOS_CPU_COUNT > 1
+    compare += 2 * cpu_id();
+#endif
+    compare[1]=0xffffffffu; compare[0]=deadline; compare[1]=cmp_hi;
+}
+constexpr uint32_t max_tickless_cycles() { return 0x7fffffffu; }
+#endif
 /** Construct context.S's 36-word frame in validated permanent stack storage.
  * Slot 2 is the original stack top, slot 32 the entry trampoline. 0x1880 means
  * MPP=M, MPIE=1, MIE=0: the first mret enables IRQs after restoring all registers.
@@ -59,6 +83,10 @@ inline uint32_t* initialize_context(void* stack,size_t bytes,void (*entry)()) {
     asm volatile("mv %0, tp" : "=r"(frame[4])); // Preserve bootstrap x4 without inventing a TLS base.
     frame[32]=reinterpret_cast<uintptr_t>(entry); frame[33]=0x1880u;
     return frame;
+}
+constexpr size_t saved_frame_words() { return 36u; }
+inline uintptr_t frame_return_address(const uint32_t* frame) {
+    return static_cast<uintptr_t>(frame[32]);
 }
 #if RTOS_CLIC_BASE
 // Hardware fetches a function pointer per source. All slots enter the

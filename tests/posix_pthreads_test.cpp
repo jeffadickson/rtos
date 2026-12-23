@@ -96,8 +96,20 @@ int main() {
     // 2. Boot scheduler deterministically and act as thread A.
     try { start(1000000u, 1000u); } catch (port::Switch&) {}
     port::defer_switch = true;
+    auto* node_b = static_cast<ThreadNode*>(th_b);
+    assert(node_a->integrity_tag != 0u && node_b->integrity_tag != 0u);
     assert(rtos_trap(nullptr, 11u) == node_a->tcb.context);
     assert(nxr_pthread_equal(nxr_pthread_self(), th_a) == 1);
+
+    // Confirm ThreadNode::entry tamper is caught before invoking the callback.
+    {
+        auto saved_entry = node_a->entry;
+        node_a->entry = +[](void*) -> void* { assert(false && "tampered entry ran"); return nullptr; };
+        bool halted = false;
+        try { thread_trampoline(node_a); } catch (port::Halt&) { halted = true; }
+        assert(halted);
+        node_a->entry = saved_entry;
+    }
 
     // 3. Recursive mutex.
     nxr_pthread_mutexattr_t mattr{};
@@ -141,7 +153,6 @@ int main() {
     port::clock = 1000u;
     local().deadline = 1000u;
     registry().now = 0u;
-    auto* node_b = static_cast<ThreadNode*>(th_b);
     node_b->tcb.state = State::blocked; // Keep B parked for this step.
     assert(rtos_trap(node_a->tcb.context, 15u) == node_a->tcb.context);
     assert(node_a->tcb.state == State::ready);
@@ -153,11 +164,25 @@ int main() {
     assert(nxr_sem_trywait(&g_sem) == NXR_EAGAIN);
     assert(nxr_sem_post(&g_sem) == 0);
     assert(nxr_sem_getvalue(&g_sem, &sval) == 0 && sval == 1);
+    g_sem.integrity_tag ^= 1u;
+    {
+        bool halted = false;
+        try { (void)nxr_sem_post(&g_sem); } catch (port::Halt&) { halted = true; }
+        assert(halted);
+    }
+    g_sem.integrity_tag ^= 1u;
     assert(nxr_sem_destroy(&g_sem) == 0);
 
     assert(nxr_pthread_cond_init(&g_cond, nullptr) == 0);
     assert(nxr_pthread_cond_signal(&g_cond) == 0);
     assert(nxr_pthread_cond_broadcast(&g_cond) == 0);
+    g_cond.integrity_tag ^= 1u;
+    {
+        bool halted = false;
+        try { (void)nxr_pthread_cond_signal(&g_cond); } catch (port::Halt&) { halted = true; }
+        assert(halted);
+    }
+    g_cond.integrity_tag ^= 1u;
     assert(nxr_pthread_cond_destroy(&g_cond) == 0);
 
     // 7. Pthreads+ Fast Queue.
@@ -172,6 +197,13 @@ int main() {
         assert(nxr_pthread_fastqueue_tryreceive(&g_fq, &got) == 0 && got == i);
     }
     assert(nxr_pthread_fastqueue_tryreceive(&g_fq, &extra) == NXR_EAGAIN);
+    g_fq.integrity_tag ^= 1u;
+    {
+        bool halted = false;
+        try { (void)nxr_pthread_fastqueue_trysend(&g_fq, &extra); } catch (port::Halt&) { halted = true; }
+        assert(halted);
+    }
+    g_fq.integrity_tag ^= 1u;
     assert(nxr_pthread_fastqueue_destroy(&g_fq) == 0);
 
     // 8. Pthreads+ Event Flags.
@@ -182,6 +214,13 @@ int main() {
     assert(obs == 0x05u);
     nxr_timespec_t past{0, 0, 0};
     assert(nxr_pthread_eventflags_timedwait(&g_evf, 0x01u, NXR_EVF_WAIT_ANY, &obs, &past) == NXR_ETIMEDOUT);
+    g_evf.integrity_tag ^= 1u;
+    {
+        bool halted = false;
+        try { (void)nxr_pthread_eventflags_set(&g_evf, 0x01u); } catch (port::Halt&) { halted = true; }
+        assert(halted);
+    }
+    g_evf.integrity_tag ^= 1u;
     assert(nxr_pthread_eventflags_destroy(&g_evf) == 0);
 
     // 9. Pthreads+ Fixed Memory Pool (exhaustion, double-free rejection, integrity check).

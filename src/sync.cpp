@@ -1,4 +1,7 @@
 #include "rtos_sync.hpp"
+#if RTOS_INTEGRITY_CHECK
+#include "rtos_integrity.hpp"
+#endif
 
 namespace rtos::detail {
 #if RTOS_POLL
@@ -21,7 +24,7 @@ void publish_ready(const void* object, uint32_t bits, Critical& lock) {
 #endif
 
 #if RTOS_INTEGRITY_CHECK
-static void verify_queue_links(const Thread* first, const Thread* last, size_t count) {
+static void verify_queue_links(const WaitQueue* owner, const Thread* first, const Thread* last, size_t count) {
     if ((count == 0u) != (first == nullptr && last == nullptr)) {
         integrity_fault(FaultKind::control_block_corrupt, nullptr);
     }
@@ -29,7 +32,7 @@ static void verify_queue_links(const Thread* first, const Thread* last, size_t c
     const Thread* prev = nullptr;
     for (auto* t = first; t; t = t->wait.next) {
         ++walked;
-        if (walked > count || walked > RTOS_MAX_THREADS) {
+        if (walked > count || walked > RTOS_MAX_THREADS || t->wait.queue != owner) {
             integrity_fault(FaultKind::control_block_corrupt, t);
         }
         prev = t;
@@ -38,11 +41,42 @@ static void verify_queue_links(const Thread* first, const Thread* last, size_t c
         integrity_fault(FaultKind::control_block_corrupt, nullptr);
     }
 }
+
+uint32_t WaitQueue::compute_integrity_tag() const {
+    uint32_t h = integrity::g_cookie;
+    h = integrity::mix_ptr(h, reinterpret_cast<uintptr_t>(this));
+    h = integrity::mix_ptr(h, reinterpret_cast<uintptr_t>(first_));
+    h = integrity::mix_ptr(h, reinterpret_cast<uintptr_t>(last_));
+    h = integrity::mix_ptr(h, static_cast<uintptr_t>(count_));
+    h = integrity::mix_ptr(h, reinterpret_cast<uintptr_t>(observer));
+    h = integrity::mix_ptr(h, mangled_on_change_);
+    return integrity::finish(h);
+}
+
+void WaitQueue::seal_integrity() const {
+    mangled_on_change_ = integrity::mangle_fn(on_change);
+    integrity_tag_ = compute_integrity_tag();
+}
+
+void WaitQueue::verify_or_seal_integrity() const {
+    if (integrity_tag_ == 0u) {
+        verify_queue_links(this, first_, last_, count_);
+        seal_integrity();
+        return;
+    }
+    if (!integrity::verify_fn(on_change, mangled_on_change_)) {
+        integrity_fault(FaultKind::pointer_corrupt, first_);
+    }
+    if (compute_integrity_tag() != integrity_tag_) {
+        integrity_fault(FaultKind::control_block_corrupt, first_);
+    }
+    verify_queue_links(this, first_, last_, count_);
+}
 #endif
 
 Thread* WaitQueue::best() const {
 #if RTOS_INTEGRITY_CHECK
-    verify_queue_links(first_, last_, count_);
+    verify_or_seal_integrity();
 #endif
     // Enrollment order is stable; strict '>' preserves FIFO among equal priorities.
     Thread* chosen = nullptr;
@@ -56,7 +90,7 @@ Thread* WaitQueue::best() const {
 
 Result WaitQueue::wait(Tick timeout, void* data, uint32_t mask, uint8_t flags) {
 #if RTOS_INTEGRITY_CHECK
-    verify_queue_links(first_, last_, count_);
+    verify_or_seal_integrity();
 #endif
     // Caller holds Critical across enrollment and ECALL: no wakeup can be lost
     // between testing availability, publishing this node and becoming blocked.
@@ -85,6 +119,12 @@ Result WaitQueue::wait(Tick timeout, void* data, uint32_t mask, uint8_t flags) {
     }
     last_ = t;
     ++count_;
+#if RTOS_INTEGRITY_CHECK
+    seal_integrity();
+    if (!integrity::verify_fn(on_change, mangled_on_change_)) {
+        integrity_fault(FaultKind::pointer_corrupt, t);
+    }
+#endif
     if (on_change) on_change(observer);
 #if RTOS_HW_SCHED
     hw_sync_thread(*t);
@@ -95,7 +135,7 @@ Result WaitQueue::wait(Tick timeout, void* data, uint32_t mask, uint8_t flags) {
 
 void WaitQueue::complete(Thread& t, Result result) {
 #if RTOS_INTEGRITY_CHECK
-    verify_queue_links(first_, last_, count_);
+    verify_or_seal_integrity();
 #endif
     // Remove every enrollment/payload link before waking. Queue senders may point
     // into a suspended stack; no later timeout or handoff may reuse that pointer.
@@ -120,6 +160,13 @@ void WaitQueue::complete(Thread& t, Result result) {
     t.wait.data = nullptr;
     t.wait.result = result;
     t.state = State::ready;
+#if RTOS_INTEGRITY_CHECK
+    seal_integrity();
+    integrity_reseal_thread(t);
+    if (!integrity::verify_fn(on_change, mangled_on_change_)) {
+        integrity_fault(FaultKind::pointer_corrupt, &t);
+    }
+#endif
     if (on_change) on_change(observer);
 #if RTOS_HW_SCHED
     hw_sync_thread(t);
@@ -139,18 +186,68 @@ void abandon_wait(Thread& t) {
 } // namespace rtos::detail
 
 namespace rtos {
+#if RTOS_INTEGRITY_CHECK
+uint32_t Semaphore::compute_integrity_tag() const {
+    uint32_t h = integrity::g_cookie;
+    h = integrity::mix_ptr(h, reinterpret_cast<uintptr_t>(this));
+    h = integrity::mix32(h, count_);
+    h = integrity::mix32(h, maximum_);
+    h = integrity::mix32(h, valid_ ? 1u : 0u);
+    return integrity::finish(h);
+}
+void Semaphore::seal_integrity() const { integrity_tag_ = compute_integrity_tag(); }
+void Semaphore::verify_or_seal_integrity() const {
+    if (valid_ && count_ > maximum_) {
+        detail::integrity_fault(FaultKind::control_block_corrupt, nullptr);
+    }
+    if (integrity_tag_ == 0u) {
+        seal_integrity();
+        return;
+    }
+    if (compute_integrity_tag() != integrity_tag_) {
+        detail::integrity_fault(FaultKind::control_block_corrupt, nullptr);
+    }
+}
+
+uint32_t EventFlags::compute_integrity_tag() const {
+    uint32_t h = integrity::g_cookie;
+    h = integrity::mix_ptr(h, reinterpret_cast<uintptr_t>(this));
+    h = integrity::mix32(h, bits_);
+    return integrity::finish(h);
+}
+void EventFlags::seal_integrity() const { integrity_tag_ = compute_integrity_tag(); }
+void EventFlags::verify_or_seal_integrity() const {
+    if (integrity_tag_ == 0u) {
+        seal_integrity();
+        return;
+    }
+    if (compute_integrity_tag() != integrity_tag_) {
+        detail::integrity_fault(FaultKind::control_block_corrupt, nullptr);
+    }
+}
+#endif
+
 Result Semaphore::acquire(Tick timeout) {
     detail::Critical lock;
+#if RTOS_INTEGRITY_CHECK
+    verify_or_seal_integrity();
+#endif
     if (!detail::calling_thread()) return Result::context;
     if (!valid_ || timeout > MaxWait) return Result::invalid;
     if (count_) {
         --count_;
+#if RTOS_INTEGRITY_CHECK
+        seal_integrity();
+#endif
         return Result::ok;
     }
     return timeout ? waiters_.wait(timeout) : Result::empty;
 }
 
 Result Semaphore::release_locked(detail::Critical& lock) {
+#if RTOS_INTEGRITY_CHECK
+    verify_or_seal_integrity();
+#endif
     if (!valid_) return Result::invalid;
     if (auto* t = waiters_.best()) {
         waiters_.complete(*t, Result::ok);
@@ -159,6 +256,9 @@ Result Semaphore::release_locked(detail::Critical& lock) {
     }
     if (count_ == maximum_) return Result::overflow;
     ++count_;
+#if RTOS_INTEGRITY_CHECK
+    seal_integrity();
+#endif
 #if RTOS_POLL
     detail::publish_ready(this,1,lock);
 #endif
@@ -179,17 +279,28 @@ Result Semaphore::release_from_isr() {
 
 SemaphoreInfo Semaphore::snapshot() const {
     detail::Critical lock;
+#if RTOS_INTEGRITY_CHECK
+    verify_or_seal_integrity();
+#endif
     return {count_, maximum_, waiters_.size()};
 }
 
 Result EventFlags::wait(uint32_t mask, uint32_t& observed, Tick timeout, bool all, bool clear_on_success) {
     detail::Critical lock;
+#if RTOS_INTEGRITY_CHECK
+    verify_or_seal_integrity();
+#endif
     if (!detail::calling_thread()) return Result::context;
     if (!mask || timeout > MaxWait) return Result::invalid;
     const uint32_t found = bits_ & mask;
     if (all ? found == mask : found != 0) {
         observed = found;
-        if (clear_on_success) bits_ &= ~found;
+        if (clear_on_success) {
+            bits_ &= ~found;
+#if RTOS_INTEGRITY_CHECK
+            seal_integrity();
+#endif
+        }
         return Result::ok;
     }
     if (!timeout) return Result::empty;
@@ -202,6 +313,9 @@ Result EventFlags::wait(uint32_t mask, uint32_t& observed, Tick timeout, bool al
 }
 
 Result EventFlags::set_locked(uint32_t bits, detail::Critical& lock) {
+#if RTOS_INTEGRITY_CHECK
+    verify_or_seal_integrity();
+#endif
     if (!bits) return Result::invalid;
     // Non-consumers must see the original set even if an earlier consumer clears it.
     bits_ |= bits;
@@ -225,6 +339,9 @@ Result EventFlags::set_locked(uint32_t bits, detail::Critical& lock) {
         waiters_.complete(*chosen, Result::ok);
         lock.changed();
     }
+#if RTOS_INTEGRITY_CHECK
+    seal_integrity();
+#endif
 #if RTOS_POLL
     if (bits_) detail::publish_ready(this,bits_,lock);
 #endif
@@ -245,14 +362,23 @@ Result EventFlags::set_from_isr(uint32_t bits) {
 
 Result EventFlags::clear(uint32_t bits) {
     detail::Critical lock;
+#if RTOS_INTEGRITY_CHECK
+    verify_or_seal_integrity();
+#endif
     if (!detail::calling_thread()) return Result::context;
     if (!bits) return Result::invalid;
     bits_ &= ~bits;
+#if RTOS_INTEGRITY_CHECK
+    seal_integrity();
+#endif
     return Result::ok;
 }
 
 EventInfo EventFlags::snapshot() const {
     detail::Critical lock;
+#if RTOS_INTEGRITY_CHECK
+    verify_or_seal_integrity();
+#endif
     return {bits_, waiters_.size()};
 }
 } // namespace rtos

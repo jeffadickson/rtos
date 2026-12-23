@@ -15,6 +15,8 @@
 #include "kernel.cpp"
 #include "rtos_pool.hpp"
 #include "rtos_queue.hpp"
+#include "rtos_timers.hpp"
+#include "rtos_workqueue.hpp"
 #include <cassert>
 
 namespace {
@@ -22,8 +24,13 @@ namespace {
 static rtos::Thread g_a, g_b;
 static rtos::Stack<1024> g_sa, g_sb;
 static rtos::Mutex g_mtx;
+static rtos::Semaphore g_sem{0u, 2u};
+static rtos::EventFlags g_evf{};
 static rtos::FixedPool<16, 4> g_pool;
 static rtos::Queue<uint32_t, 4> g_queue;
+static rtos::WorkQueue<4> g_wq;
+static rtos::TimerTable<4> g_timers;
+static uint32_t g_aux_hits = 0u;
 
 static uint32_t g_integrity_events = 0u;
 static uint32_t g_last_event_arg = 0u;
@@ -205,6 +212,107 @@ int main() {
         qraw[q_off] ^= 0xFFu;
         assert(expect_halt([] { (void)g_queue.send(99u); }, FaultKind::control_block_corrupt));
         qraw[q_off] ^= 0xFFu;
+    }
+
+    // 11. Saved return address and GPR frame integrity tags on suspended thread g_b.
+    {
+        local().handling_interrupt = false;
+        assert(set_priority(g_a, 1u));
+        g_b.context[32] ^= 4u;
+        assert(expect_halt([] { (void)rtos_trap(g_a.context, 15u); }, FaultKind::pointer_corrupt));
+        g_b.context[32] ^= 4u;
+        g_b.context[5] ^= 1u;
+        assert(expect_halt([] { (void)rtos_trap(g_a.context, 15u); }, FaultKind::control_block_corrupt));
+        g_b.context[5] ^= 1u;
+        local().handling_interrupt = false;
+        assert(set_priority(g_a, 12u));
+    }
+
+    // 12. Keyed per-thread stack guard words (distinct from legacy constant and across threads).
+    {
+        assert(g_sa.words[0] != 0x51accedeu);
+        assert(g_sa.words[0] != g_sb.words[0]);
+        const uint32_t prev_reports = g_fatal_reports;
+        g_sa.words[0] ^= 1u;
+        assert(expect_halt([] { (void)rtos_trap(g_a.context, 15u); }, FaultKind::stack_guard, false));
+        assert(g_fatal_reports == prev_reports + 1u && g_last_report.kind == FaultKind::stack_guard);
+        g_sa.words[0] ^= 1u;
+        local().handling_interrupt = false;
+    }
+
+    // 13. Semaphore, EventFlags, and WaitQueue backpointer integrity verification.
+    {
+        assert(g_sem.release() == Result::ok);
+        auto* sraw = reinterpret_cast<uint8_t*>(&g_sem);
+        sraw[sizeof(g_sem) - 1u] ^= 0xFFu;
+        assert(expect_halt([] { (void)g_sem.release(); }, FaultKind::control_block_corrupt));
+        sraw[sizeof(g_sem) - 1u] ^= 0xFFu;
+        assert(g_sem.acquire() == Result::ok);
+
+        assert(g_evf.set(0x01u) == Result::ok);
+        auto* eraw = reinterpret_cast<uint8_t*>(&g_evf);
+        eraw[sizeof(g_evf) - 1u] ^= 0xFFu;
+        assert(expect_halt([] { (void)g_evf.set(0x02u); }, FaultKind::control_block_corrupt));
+        eraw[sizeof(g_evf) - 1u] ^= 0xFFu;
+
+        // Enroll g_b on g_sem, corrupt wait.queue backpointer, verify release() catches it.
+        local().current = &g_b;
+        (void)g_sem.acquire(10u);
+        auto* real_wq = g_b.wait.queue;
+        assert(real_wq != nullptr);
+        g_b.wait.queue = nullptr;
+        assert(expect_halt([] { (void)g_sem.release(); }, FaultKind::control_block_corrupt));
+        g_b.wait.queue = real_wq;
+        assert(g_sem.release() == Result::ok);
+        local().current = &g_a;
+    }
+
+    // 14. Thread::owned_mutexes link tamper while holding g_mtx.
+    {
+        assert(g_mtx.lock() == Result::ok);
+        auto* saved_owned = g_a.owned_mutexes;
+        assert(saved_owned == &g_mtx);
+        g_a.owned_mutexes = nullptr;
+        assert(expect_halt([] { (void)rtos_trap(g_a.context, 15u); }, FaultKind::control_block_corrupt));
+        g_a.owned_mutexes = saved_owned;
+        local().handling_interrupt = false;
+        assert(g_mtx.unlock() == Result::ok);
+    }
+
+    // 15. FixedPool in_use_[] metadata tamper and 1-byte inter-block canary overflow.
+    {
+        auto* praw = reinterpret_cast<uint8_t*>(&g_pool);
+        constexpr size_t kInUseOff = 4u * ((16u + 8u + 7u) & ~size_t{7});
+        praw[kInUseOff] ^= 1u;
+        assert(expect_halt([&] { void* p = nullptr; (void)g_pool.allocate(p); }, FaultKind::control_block_corrupt));
+        praw[kInUseOff] ^= 1u;
+
+        void* ovf_blk = nullptr;
+        assert(g_pool.allocate(ovf_blk) == Result::ok && ovf_blk != nullptr);
+        static_cast<uint8_t*>(ovf_blk)[16] ^= 0xFFu;
+        assert(expect_halt([&] { (void)g_pool.release(ovf_blk); }, FaultKind::control_block_corrupt));
+        static_cast<uint8_t*>(ovf_blk)[16] ^= 0xFFu;
+        assert(g_pool.release(ovf_blk) == Result::ok);
+    }
+
+    // 16. WorkQueue handler function-pointer tamper -> pointer_corrupt (never executed).
+    {
+        assert(g_wq.submit(+[](void*) { ++g_aux_hits; }) == Result::ok);
+        auto* items = reinterpret_cast<WorkItem*>(&g_wq);
+        items[0].handler = &bad_entry;
+        assert(expect_halt([] { (void)g_wq.run_one(); }, FaultKind::pointer_corrupt));
+        assert(g_aux_hits == 0u);
+    }
+
+    // 17. TimerTable callback function-pointer tamper -> pointer_corrupt (never executed).
+    {
+        size_t handle = 0u;
+        assert(g_timers.create(handle, +[](void*) { ++g_aux_hits; }, nullptr, 1u, false));
+        assert(g_timers.start(handle, 0u));
+        auto* cb_slot = reinterpret_cast<TimerCallback*>(&g_timers);
+        *cb_slot = &bad_entry;
+        assert(expect_halt([] { (void)g_timers.tick(5u); }, FaultKind::pointer_corrupt));
+        assert(g_aux_hits == 0u);
     }
 
     assert(g_bad_fn_hits == 0u);

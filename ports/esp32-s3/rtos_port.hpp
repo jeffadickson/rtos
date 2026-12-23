@@ -46,6 +46,7 @@ inline void idle() { asm volatile("waiti 0" ::: "memory"); }
 }
 
 /// Read coherent 52-bit 16 MHz SYSTIMER UNIT0 counter.
+#if RTOS_TIMER_64
 inline uint64_t time_now() {
     esp32s3::reg32(esp32s3::kSystimerUnit0Op) = esp32s3::kSystimerUnit0Upd;
     for (unsigned i = 0; i < 64u; ++i) {
@@ -72,6 +73,39 @@ inline void arm(uint64_t deadline) {
     esp32s3::reg32(lo_reg) = static_cast<uint32_t>(target);
     esp32s3::reg32(ld_reg) = 1u;
 }
+#else
+inline uint32_t time_now() {
+    esp32s3::reg32(esp32s3::kSystimerUnit0Op) = esp32s3::kSystimerUnit0Upd;
+    for (unsigned i = 0; i < 64u; ++i) {
+        if ((esp32s3::reg32(esp32s3::kSystimerUnit0Op) & esp32s3::kSystimerUnit0Valid) != 0u) break;
+    }
+    return esp32s3::reg32(esp32s3::kSystimerUnit0ValLo);
+}
+
+constexpr uint32_t max_tickless_cycles() { return 0x3FFFFFFFu; }
+
+inline void arm(uint32_t deadline) {
+    const unsigned cpu = cpu_id();
+    const uint32_t bit = 1u << cpu;
+    esp32s3::reg32(esp32s3::kSystimerIntClr) = bit;
+    esp32s3::reg32(esp32s3::kSystimerUnit0Op) = esp32s3::kSystimerUnit0Upd;
+    for (unsigned i = 0; i < 64u; ++i) {
+        if ((esp32s3::reg32(esp32s3::kSystimerUnit0Op) & esp32s3::kSystimerUnit0Valid) != 0u) break;
+    }
+    const uint32_t hi = esp32s3::reg32(esp32s3::kSystimerUnit0ValHi) & 0x000FFFFFu;
+    const uint32_t lo = esp32s3::reg32(esp32s3::kSystimerUnit0ValLo);
+    const int32_t diff = static_cast<int32_t>(deadline - lo);
+    const uint32_t target_lo = (diff > 16) ? deadline : (lo + 16u);
+    uint32_t cmp_hi = hi;
+    if (target_lo < lo) cmp_hi = (cmp_hi + 1u) & 0x000FFFFFu;
+    const uintptr_t hi_reg = (cpu == 0u) ? esp32s3::kSystimerTgt0Hi : esp32s3::kSystimerTgt1Hi;
+    const uintptr_t lo_reg = (cpu == 0u) ? esp32s3::kSystimerTgt0Lo : esp32s3::kSystimerTgt1Lo;
+    const uintptr_t ld_reg = (cpu == 0u) ? esp32s3::kSystimerComp0Load : esp32s3::kSystimerComp1Load;
+    esp32s3::reg32(hi_reg) = cmp_hi;
+    esp32s3::reg32(lo_reg) = target_lo;
+    esp32s3::reg32(ld_reg) = 1u;
+}
+#endif
 
 /// Build initial 36-word (144-byte) Windowed ABI exception frame matching context.S.
 inline uint32_t* initialize_context(void* stack, size_t bytes, void (*entry)()) {
@@ -83,6 +117,10 @@ inline uint32_t* initialize_context(void* stack, size_t bytes, void (*entry)()) 
     frame[8] = 0u;          // a0 = return address
     frame[9] = static_cast<uint32_t>(top - 16u); // a1 = thread SP
     return frame;
+}
+constexpr size_t saved_frame_words() { return 36u; }
+inline uintptr_t frame_return_address(const uint32_t* frame) {
+    return static_cast<uintptr_t>(frame[0]);
 }
 
 inline void install_vector() {

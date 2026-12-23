@@ -127,6 +127,8 @@
         "RTOS_MAX_THREADS": "1",
         "RTOS_IDLE_STACK_BYTES": "512",
         "RTOS_METRICS": "OFF",
+        "RTOS_TIMER_64": "OFF",
+        "RTOS_THREAD_NAMES": "OFF",
         "RTOS_STACK_GUARD": "OFF",
         "RTOS_STACK_WATERMARK": "OFF",
         "RTOS_ROUND_ROBIN": "OFF",
@@ -1125,10 +1127,45 @@
         "RTOS_WEB": "OFF",
         "RTOS_TRACE": "ON",
         "RTOS_INTEGRITY_CHECK": "ON",
+        "RTOS_STACK_PROTECTOR": "ON",
         "RTOS_POSIX_PTHREADS": "ON",
         "RTOS_FILEX": "ON",
         "RTOS_NETXDUO": "ON",
         "RTOS_NETXDUO_BSD": "ON"
+      }
+    },
+    {
+      "name": "rm57l-nano32",
+      "inherits": "rm57l-flight",
+      "binaryDir": "${sourceDir}/build/rm57l-nano32",
+      "cacheVariables": {
+        "RTOS_APPLICATION": "examples/nano.cpp",
+        "RTOS_FLIGHT_BUILD": "OFF",
+        "RTOS_MAX_THREADS": "1",
+        "RTOS_IDLE_STACK_BYTES": "512",
+        "RTOS_BOOT_STACK_BYTES": "2048",
+        "RTOS_HW_PROTECT": "OFF",
+        "RTOS_TICKLESS": "OFF",
+        "RTOS_BUDGET_WATCHDOG": "OFF",
+        "RTOS_STARVATION_TICKS": "0",
+        "RTOS_METRICS": "OFF",
+        "RTOS_TIMER_64": "OFF",
+        "RTOS_THREAD_NAMES": "OFF",
+        "RTOS_LTO": "ON",
+        "RTOS_STACK_GUARD": "OFF",
+        "RTOS_STACK_WATERMARK": "OFF",
+        "RTOS_ROUND_ROBIN": "OFF",
+        "RTOS_SYNC": "OFF",
+        "RTOS_LOGGING": "OFF",
+        "RTOS_BOOT": "OFF",
+        "RTOS_RM_PERIOD": "OFF",
+        "RTOS_POOL": "OFF",
+        "RTOS_WORKQUEUE": "OFF",
+        "RTOS_CLOCK_EPOCH": "OFF",
+        "RTOS_TOPIC": "OFF",
+        "RTOS_TRACE": "OFF",
+        "RTOS_ETHERNET": "OFF",
+        "RTOS_WEB": "OFF"
       }
     },
     {
@@ -1225,6 +1262,7 @@
     { "name": "rm57l-threadx", "configurePreset": "rm57l-threadx" },
     { "name": "imxrt1180-cm7-threadx", "configurePreset": "imxrt1180-cm7-threadx" },
     { "name": "rm57l-posix", "configurePreset": "rm57l-posix" },
+    { "name": "rm57l-nano32", "configurePreset": "rm57l-nano32" },
     { "name": "host-coverage", "configurePreset": "host-coverage" }
   ],
   "testPresets": [

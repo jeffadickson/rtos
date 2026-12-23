@@ -6,6 +6,9 @@
 #include <stddef.h>
 #include <stdint.h>
 #include "rtos_sync.hpp"
+#if RTOS_INTEGRITY_CHECK
+#include "rtos_integrity.hpp"
+#endif
 
 namespace rtos {
 
@@ -16,6 +19,9 @@ struct WorkItem {
     void* context{};
     Tick ready_tick{};
     bool delayed{};
+#if RTOS_INTEGRITY_CHECK
+    uintptr_t mangled_handler{};
+#endif
 };
 
 struct WorkQueueStats {
@@ -37,12 +43,47 @@ class WorkQueue {
     uint32_t executed_{};
     uint32_t drops_{};
     detail::WaitQueue workers_;
+#if RTOS_INTEGRITY_CHECK
+    uint32_t integrity_tag_{};
+    uint32_t compute_integrity_tag() const {
+        uint32_t h = integrity::g_cookie;
+        h = integrity::mix_ptr(h, reinterpret_cast<uintptr_t>(this));
+        h = integrity::mix_ptr(h, static_cast<uintptr_t>(count_));
+        for (size_t i = 0; i < count_ && i < MaxItems; ++i) {
+            h = integrity::mix_ptr(h, items_[i].mangled_handler);
+            h = integrity::mix_ptr(h, reinterpret_cast<uintptr_t>(items_[i].context));
+        }
+        return integrity::finish(h);
+    }
+    void seal_integrity() { integrity_tag_ = compute_integrity_tag(); }
+    void verify_or_seal_integrity() {
+        if (count_ > MaxItems) {
+            detail::integrity_fault(FaultKind::control_block_corrupt, nullptr);
+        }
+        if (integrity_tag_ == 0u) {
+            seal_integrity();
+            return;
+        }
+        if (compute_integrity_tag() != integrity_tag_) {
+            detail::integrity_fault(FaultKind::control_block_corrupt, nullptr);
+        }
+    }
+#endif
 
-    Result enqueue_locked(const WorkItem& item, detail::Critical& lock) {
+    Result enqueue_locked(WorkItem item, detail::Critical& lock) {
+#if RTOS_INTEGRITY_CHECK
+        verify_or_seal_integrity();
+#endif
         if (!item.handler) return Result::invalid;
         if (count_ < MaxItems) {
+#if RTOS_INTEGRITY_CHECK
+            item.mangled_handler = integrity::mangle_fn(item.handler);
+#endif
             items_[count_++] = item;
             if (count_ > high_water_) high_water_ = count_;
+#if RTOS_INTEGRITY_CHECK
+            seal_integrity();
+#endif
             // Wake one worker to reconsider the earliest deadline.
             if (auto* t = workers_.best()) {
                 workers_.complete(*t, Result::ok);
@@ -62,14 +103,22 @@ public:
     Result submit(WorkHandler handler, void* context = nullptr) {
         detail::Critical lock;
         if (!detail::calling_thread()) return Result::context;
-        return enqueue_locked({handler, context, 0u, false}, lock);
+        return enqueue_locked({handler, context, 0u, false
+#if RTOS_INTEGRITY_CHECK
+                               , 0u
+#endif
+                              }, lock);
     }
 
     Result submit_delayed(WorkHandler handler, void* context, Tick delay_ticks) {
         if (delay_ticks > 0x7fffffffu) return Result::invalid;
         detail::Critical lock;
         if (!detail::calling_thread()) return Result::context;
-        return enqueue_locked({handler, context, detail::synchronization_now() + delay_ticks, delay_ticks > 0u}, lock);
+        return enqueue_locked({handler, context, detail::synchronization_now() + delay_ticks, delay_ticks > 0u
+#if RTOS_INTEGRITY_CHECK
+                               , 0u
+#endif
+                              }, lock);
     }
 
     /// Source compatibility: caller timestamps cannot override the locked kernel tick.
@@ -81,7 +130,11 @@ public:
     Result submit_from_isr(WorkHandler handler, void* context = nullptr) {
         detail::Critical lock;
         if (!detail::interrupt_context() || !detail::synchronization_running()) return Result::context;
-        return enqueue_locked({handler, context, 0u, false}, lock);
+        return enqueue_locked({handler, context, 0u, false
+#if RTOS_INTEGRITY_CHECK
+                               , 0u
+#endif
+                              }, lock);
     }
 
     /// Select the oldest eligible item. A new submission may shorten the sleep.
@@ -92,6 +145,9 @@ public:
         WorkItem next{};
         {
             detail::Critical lock;
+#if RTOS_INTEGRITY_CHECK
+            verify_or_seal_integrity();
+#endif
             if (!detail::calling_thread()) return Result::context;
             if (timeout > MaxWait) return Result::invalid;
             const Tick start = detail::synchronization_now();
@@ -110,6 +166,9 @@ public:
                     // Compact to preserve FIFO even under continual resubmission.
                     for (++i; i < count_; ++i) items_[i-1] = items_[i];
                     --count_;
+#if RTOS_INTEGRITY_CHECK
+                    seal_integrity();
+#endif
                     break;
                 }
                 if (!delay) return timeout ? Result::timeout : Result::empty;
@@ -117,6 +176,11 @@ public:
                 if (result != Result::ok && result != Result::timeout) return result;
             }
         }
+#if RTOS_INTEGRITY_CHECK
+        if (!integrity::verify_fn(next.handler, next.mangled_handler)) {
+            detail::integrity_fault(FaultKind::pointer_corrupt, nullptr);
+        }
+#endif
         // Execute handler outside the scheduler lock!
         next.handler(next.context);
         {
