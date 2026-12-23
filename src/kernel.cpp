@@ -16,6 +16,7 @@
 #endif
 
 #include "rtos_trace.hpp"
+#include "rtos_integrity.hpp"
 #include "rtos_user.hpp"
 #include "rtos_thread_pool.hpp"
 #if RTOS_USER_MODE
@@ -65,6 +66,11 @@ struct Cpu {
 #if RTOS_METRICS || RTOS_BUDGET_WATCHDOG
     uint64_t boot_time, last_account;
 #endif
+#if RTOS_INTEGRITY_CHECK
+    uintptr_t mangled_event, mangled_fatal, mangled_fatal_report;
+    uintptr_t mangled_irq[irq_count];
+    uint32_t integrity_tag;
+#endif
 };
 constinit Cpu cpus[RTOS_CPU_COUNT]{};
 Cpu& local() { return cpus[rtos::cpu_id()]; }
@@ -72,6 +78,10 @@ Cpu& local() { return cpus[rtos::cpu_id()]; }
 struct Registry : rtos::detail::Scheduler {
 #if RTOS_BUDGET_WATCHDOG || RTOS_HW_SCHED
     rtos::BudgetFaultHook budget_fault_hook{};
+#endif
+#if RTOS_INTEGRITY_CHECK
+    uintptr_t mangled_budget_hook{};
+    uint32_t integrity_tag{};
 #endif
 };
 constinit Registry registries[RTOS_SMP ? 1 : RTOS_CPU_COUNT]{};
@@ -125,6 +135,53 @@ struct Lock {
 };
 
 void emit(uint16_t event, uint32_t arg);
+#if RTOS_INTEGRITY_CHECK
+uint32_t compute_cpu_tag(const Cpu& c) {
+    uint32_t h = rtos::integrity::g_cookie;
+    h = rtos::integrity::mix_ptr(h, reinterpret_cast<uintptr_t>(&c));
+    h = rtos::integrity::mix32(h, c.period);
+    h = rtos::integrity::mix32(h, c.clock_hz);
+    h = rtos::integrity::mix32(h, c.running ? 1u : 0u);
+    h = rtos::integrity::mix_ptr(h, c.mangled_event);
+    h = rtos::integrity::mix_ptr(h, c.mangled_fatal);
+    h = rtos::integrity::mix_ptr(h, c.mangled_fatal_report);
+    for (unsigned i = 0; i < irq_count; ++i) {
+        h = rtos::integrity::mix_ptr(h, c.mangled_irq[i]);
+    }
+    return rtos::integrity::finish(h);
+}
+void seal_cpu(Cpu& c) {
+    c.mangled_event = rtos::integrity::mangle_fn(c.hooks.event);
+    c.mangled_fatal = rtos::integrity::mangle_fn(c.hooks.fatal);
+    c.mangled_fatal_report = rtos::integrity::mangle_fn(c.hooks.fatal_report);
+    for (unsigned i = 0; i < irq_count; ++i) {
+        c.mangled_irq[i] = rtos::integrity::mangle_fn(c.irq[i].handler);
+    }
+    c.integrity_tag = compute_cpu_tag(c);
+}
+uint32_t compute_registry_tag(const Registry& r) {
+    uint32_t h = rtos::integrity::g_cookie;
+    h = rtos::integrity::mix_ptr(h, reinterpret_cast<uintptr_t>(&r));
+    h = rtos::integrity::mix32(h, static_cast<uint32_t>(r.count));
+    for (size_t i = 0; i < r.count && i < r.capacity; ++i) {
+        h = rtos::integrity::mix_ptr(h, reinterpret_cast<uintptr_t>(r.threads[i]));
+    }
+#if RTOS_BUDGET_WATCHDOG || RTOS_HW_SCHED
+    h = rtos::integrity::mix_ptr(h, r.mangled_budget_hook);
+#endif
+    return rtos::integrity::finish(h);
+}
+void seal_registry(Registry& r) {
+#if RTOS_BUDGET_WATCHDOG || RTOS_HW_SCHED
+    r.mangled_budget_hook = rtos::integrity::mangle_fn(r.budget_fault_hook);
+#endif
+    r.integrity_tag = compute_registry_tag(r);
+}
+void seal_thread(rtos::Thread& t) {
+    t.mangled_entry = rtos::integrity::mangle_fn(t.entry);
+    t.integrity_tag = rtos::integrity::compute_thread_tag(t);
+}
+#endif
 [[noreturn]] void stop(rtos::FaultKind kind, uint32_t cause = 0u, const rtos::Thread* culprit = nullptr) {
     rtos::FaultReport report{registry().now, rtos::cpu_id(), kind, UINT32_MAX, cause, nullptr};
     if (culprit) {
@@ -132,16 +189,90 @@ void emit(uint16_t event, uint32_t arg);
         if (idx >= 0) report.thread_slot = static_cast<uint32_t>(idx);
         report.thread_name = culprit->name;
     }
-    emit(rtos::trace::ev_watchdog_fault,
-         (static_cast<uint32_t>(kind) << 24) | (report.thread_slot & 0x00FFFFFFu));
-    if (local().hooks.fatal_report) local().hooks.fatal_report(report);
-    if (local().hooks.fatal) local().hooks.fatal(report.tick, report.cpu);
+    const uint16_t ev = (kind == rtos::FaultKind::control_block_corrupt ||
+                         kind == rtos::FaultKind::pointer_corrupt)
+                            ? static_cast<uint16_t>(rtos::trace::ev_integrity_fault)
+                            : static_cast<uint16_t>(rtos::trace::ev_watchdog_fault);
+    const uint32_t arg = (static_cast<uint32_t>(kind) << 24) | (report.thread_slot & 0x00FFFFFFu);
+#if RTOS_TRACE
+    if (local().hooks.event
+#if RTOS_INTEGRITY_CHECK
+        && rtos::integrity::verify_fn(local().hooks.event, local().mangled_event)
+#endif
+    ) {
+        local().hooks.event(time_now(), ev, rtos::cpu_id(), arg);
+    }
+#else
+    (void)ev;
+    (void)arg;
+#endif
+    if (local().hooks.fatal_report
+#if RTOS_INTEGRITY_CHECK
+        && rtos::integrity::verify_fn(local().hooks.fatal_report, local().mangled_fatal_report)
+#endif
+    ) {
+        local().hooks.fatal_report(report);
+    }
+    if (local().hooks.fatal
+#if RTOS_INTEGRITY_CHECK
+        && rtos::integrity::verify_fn(local().hooks.fatal, local().mangled_fatal)
+#endif
+    ) {
+        local().hooks.fatal(report.tick, report.cpu);
+    }
     rtos::port::halt();
 }
 [[noreturn]] void stop() { stop(rtos::FaultKind::kernel_invariant); }
+#if RTOS_INTEGRITY_CHECK
+void verify_cpu(const Cpu& c, uint32_t cause) {
+    if (c.integrity_tag == 0u) return;
+    if (!rtos::integrity::verify_fn(c.hooks.event, c.mangled_event) ||
+        !rtos::integrity::verify_fn(c.hooks.fatal, c.mangled_fatal) ||
+        !rtos::integrity::verify_fn(c.hooks.fatal_report, c.mangled_fatal_report)) {
+        stop(rtos::FaultKind::pointer_corrupt, cause, nullptr);
+    }
+    for (unsigned i = 0; i < irq_count; ++i) {
+        if (!rtos::integrity::verify_fn(c.irq[i].handler, c.mangled_irq[i])) {
+            stop(rtos::FaultKind::pointer_corrupt, cause, nullptr);
+        }
+    }
+    if (compute_cpu_tag(c) != c.integrity_tag) {
+        stop(rtos::FaultKind::control_block_corrupt, cause, nullptr);
+    }
+}
+void verify_registry(const Registry& r, uint32_t cause) {
+    if (r.integrity_tag == 0u) return;
+#if RTOS_BUDGET_WATCHDOG || RTOS_HW_SCHED
+    if (!rtos::integrity::verify_fn(r.budget_fault_hook, r.mangled_budget_hook)) {
+        stop(rtos::FaultKind::pointer_corrupt, cause, nullptr);
+    }
+#endif
+    if (r.count > r.capacity || compute_registry_tag(r) != r.integrity_tag) {
+        stop(rtos::FaultKind::control_block_corrupt, cause, nullptr);
+    }
+}
+void verify_thread(const rtos::Thread& t, uint32_t cause) {
+    if (t.integrity_tag == 0u) return;
+    if (!rtos::integrity::verify_fn(t.entry, t.mangled_entry)) {
+        stop(rtos::FaultKind::pointer_corrupt, cause, &t);
+    }
+    if (!rtos::integrity::thread_state_valid(t.state) ||
+        !rtos::integrity::thread_context_in_bounds(t) ||
+        rtos::integrity::compute_thread_tag(t) != t.integrity_tag) {
+        stop(rtos::FaultKind::control_block_corrupt, cause, &t);
+    }
+}
+#endif
 void emit(uint16_t event, uint32_t arg) {
 #if RTOS_TRACE
-    if (local().hooks.event) local().hooks.event(time_now(), event, rtos::cpu_id(), arg);
+    if (local().hooks.event) {
+#if RTOS_INTEGRITY_CHECK
+        if (!rtos::integrity::verify_fn(local().hooks.event, local().mangled_event)) {
+            stop(rtos::FaultKind::pointer_corrupt, event, local().current);
+        }
+#endif
+        local().hooks.event(time_now(), event, rtos::cpu_id(), arg);
+    }
 #else
     (void)event;
     (void)arg;
@@ -174,7 +305,14 @@ void idle(void*) {
 // Every synthesized frame enters here; returning application entries finish via exit().
 extern "C" [[noreturn]] void rtos_entry() {
     rtos::Thread* self;
-    { Lock lock; self = local().current; }
+    {
+        Lock lock;
+        self = local().current;
+#if RTOS_INTEGRITY_CHECK
+        if (!self) stop(rtos::FaultKind::control_block_corrupt);
+        verify_thread(*self, 0u);
+#endif
+    }
     self->entry(self->argument);
     rtos::exit();
 }
@@ -243,6 +381,9 @@ void initialize(rtos::Thread& t, rtos::Entry e, void* arg, uint8_t priority,
         for (unsigned i = 0; i < (RTOS_HW_PROTECT ? 8u : 4u); ++i)
             static_cast<uint32_t*>(stack)[i] = guard_value;
 #endif
+#if RTOS_INTEGRITY_CHECK
+    seal_thread(t);
+#endif
 }
 
 #if RTOS_METRICS || RTOS_BUDGET_WATCHDOG
@@ -280,7 +421,14 @@ void check_budget_watchdog(rtos::Thread* thread) {
         emit(rtos::trace::ev_watchdog_fault,
              (static_cast<uint32_t>(rtos::FaultKind::budget_overrun) << 24) |
              (static_cast<uint32_t>(slot >= 0 ? slot : 0x00FFFFFF) & 0x00FFFFFFu));
-        if (registry().budget_fault_hook) registry().budget_fault_hook(*thread, used);
+        if (registry().budget_fault_hook) {
+#if RTOS_INTEGRITY_CHECK
+            if (!rtos::integrity::verify_fn(registry().budget_fault_hook, registry().mangled_budget_hook)) {
+                stop(rtos::FaultKind::pointer_corrupt, 0u, thread);
+            }
+#endif
+            registry().budget_fault_hook(*thread, used);
+        }
     }
 }
 #endif
@@ -306,6 +454,9 @@ bool create(Thread& t, Entry e, void* arg, uint8_t priority, void* stack, size_t
 #if RTOS_HW_SCHED
     t.hw_slot = static_cast<uint8_t>(registry().count - 1);
     sync_hw_slot(t);
+#endif
+#if RTOS_INTEGRITY_CHECK
+    seal_registry(registry());
 #endif
     return true;
 }
@@ -340,6 +491,9 @@ bool reserve_pool(const void* owner, size_t extent, Thread* threads, unsigned co
         t.pool_extent = extent;
         if (!r.add(t)) stop();
     }
+#if RTOS_INTEGRITY_CHECK
+    seal_registry(r);
+#endif
     return true;
 }
 
@@ -458,6 +612,9 @@ bool create_user(Thread& t, UserEntry e, uint32_t argument, uint8_t priority,
     f[15] = reinterpret_cast<uintptr_t>(&user_return);
     f[16] = pc & ~uintptr_t(1);
 #endif
+#if RTOS_INTEGRITY_CHECK
+    seal_thread(t);
+#endif
     return true;
 }
 #endif
@@ -494,6 +651,9 @@ bool register_external_irq(unsigned line, IrqHandler handler, void* context, uin
     if (priority != 1) return false;
 #endif
     local().irq[line] = {handler, context, priority};
+#if RTOS_INTEGRITY_CHECK
+    seal_cpu(local());
+#endif
     return true;
 }
 
@@ -501,6 +661,9 @@ bool register_hooks(KernelHooks value) {
     Lock lock;
     if (local().running) return false;
     local().hooks = value;
+#if RTOS_INTEGRITY_CHECK
+    seal_cpu(local());
+#endif
     return true;
 }
 
@@ -556,6 +719,9 @@ bool register_budget_fault_hook(BudgetFaultHook hook) {
     Lock lock;
     if (local().running) return false;
     registry().budget_fault_hook = hook;
+#if RTOS_INTEGRITY_CHECK
+    seal_registry(registry());
+#endif
     return true;
 #else
     (void)hook;
@@ -639,6 +805,17 @@ bool register_budget_fault_hook(BudgetFaultHook hook) {
 #endif
 #if RTOS_HW_SCHED
     hw_driver.start(local().period, true, RTOS_ROUND_ROBIN != 0);
+#endif
+#if RTOS_INTEGRITY_CHECK
+    if (cpu_id() == 0) {
+        integrity::reseed(now ^ (uint64_t{hz} << 32) ^ tick_hz);
+        for (size_t i = 0; i < registry().count; ++i) {
+            seal_thread(*registry().threads[i]);
+        }
+        seal_registry(registry());
+    }
+    seal_thread(local().idle_thread);
+    seal_cpu(local());
 #endif
     port::reschedule();
     stop();
@@ -884,11 +1061,17 @@ bool set_priority(Thread& t, uint8_t priority) {
     if (!registry().contains(t) || t.state == State::finished || t.state == State::quarantined) {
         return false;
     }
+#if RTOS_INTEGRITY_CHECK
+    verify_thread(t, 0u);
+#endif
     const uint8_t old_priority = t.priority;
     t.priority = priority;
     if (t.preemption_threshold <= old_priority || t.preemption_threshold < priority) {
         t.preemption_threshold = priority;
     }
+#if RTOS_INTEGRITY_CHECK
+    seal_thread(t);
+#endif
 #if RTOS_SYNC
     Mutex::priority_changed(t);
 #endif
@@ -906,12 +1089,18 @@ bool set_preemption_threshold(Thread& t, uint8_t threshold, uint8_t* old_thresho
         if (!registry().contains(t) || t.state == State::finished || t.state == State::quarantined) {
             return false;
         }
+#if RTOS_INTEGRITY_CHECK
+        verify_thread(t, 0u);
+#endif
         if (threshold < t.priority) {
             return false;
         }
         const uint8_t prev = t.preemption_threshold;
         if (old_threshold) *old_threshold = prev;
         t.preemption_threshold = threshold;
+#if RTOS_INTEGRITY_CHECK
+        seal_thread(t);
+#endif
         const int slot = registry().index_of(t);
         if (slot >= 0) {
             emit(trace::ev_preempt_threshold,
@@ -1126,7 +1315,14 @@ extern "C" uint32_t* rtos_trap(uint32_t* frame, uint32_t cause) {
     local().handling_interrupt = true;
     local().reschedule_pending = false;
 #endif
+#if RTOS_INTEGRITY_CHECK
+    verify_cpu(local(), cause);
+    verify_registry(registry(), cause);
+#endif
     if (local().current) {
+#if RTOS_INTEGRITY_CHECK
+        verify_thread(*local().current, cause);
+#endif
 #if RTOS_HW_PROTECT && defined(__riscv)
         if (!frame) stop();
         // The transient assembly frame is on the trusted exception stack.
@@ -1140,7 +1336,12 @@ extern "C" uint32_t* rtos_trap(uint32_t* frame, uint32_t cause) {
             frame = local().current->user_frame;
         }
 #endif
-        if (frame) local().current->context = frame;
+        if (frame) {
+            local().current->context = frame;
+#if RTOS_INTEGRITY_CHECK
+            seal_thread(*local().current);
+#endif
+        }
         if (!guard_ok(*local().current)) stop(rtos::FaultKind::stack_guard, cause, local().current);
     }
     const bool explicit_yield = local().yield_requested;
@@ -1257,6 +1458,11 @@ extern "C" uint32_t* rtos_trap(uint32_t* frame, uint32_t cause) {
         const unsigned line = 0;
 #endif
         if (line >= irq_count || !local().irq[line].handler) stop(rtos::FaultKind::irq_fault, cause, local().current);
+#if RTOS_INTEGRITY_CHECK
+        if (!rtos::integrity::verify_fn(local().irq[line].handler, local().mangled_irq[line])) {
+            stop(rtos::FaultKind::pointer_corrupt, cause, local().current);
+        }
+#endif
 #if RTOS_METRICS || RTOS_BUDGET_WATCHDOG
         account(time_now());
 #endif
@@ -1379,6 +1585,9 @@ extern "C" uint32_t* rtos_trap(uint32_t* frame, uint32_t cause) {
 #endif
 #endif
     if (!next) next = &local().idle_thread;
+#if RTOS_INTEGRITY_CHECK
+    verify_thread(*next, cause);
+#endif
     if (!guard_ok(*next)) stop(rtos::FaultKind::stack_guard, cause, next);
 #if RTOS_STARVATION_TICKS
     registry().observe_waits(next, [](unsigned slot) {
@@ -1472,6 +1681,14 @@ void critical_leave(uintptr_t state) {
     release();
     port::restore_interrupts(static_cast<port::InterruptState>(state));
 }
+#if RTOS_INTEGRITY_CHECK
+[[noreturn]] void integrity_fault(FaultKind kind, const Thread* culprit) {
+    stop(kind, 0u, culprit);
+}
+void integrity_reseal_thread(Thread& t) {
+    seal_thread(t);
+}
+#endif
 }
 #if RTOS_SYNC
 namespace rtos::detail {

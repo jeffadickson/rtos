@@ -1,5 +1,8 @@
 #pragma once
 #include "rtos_sync.hpp"
+#if RTOS_INTEGRITY_CHECK
+#include "rtos_integrity.hpp"
+#endif
 namespace rtos {
 struct QueueInfo { size_t depth{}, capacity{}, high_water{}, send_waiters{}, receive_waiters{}; uint32_t full{}, empty{}, timeouts{}; };
 namespace detail { inline constexpr void increment(uint32_t& value) noexcept { cpp26::sat_inc(value); } }
@@ -20,6 +23,30 @@ template<class T, size_t Capacity> class Queue {
     size_t head_{}, used_{}, high_water_{};
     uint32_t full_{}, empty_{}, timeouts_{};
     detail::WaitQueue senders_, receivers_;
+#if RTOS_INTEGRITY_CHECK
+    uint32_t integrity_tag_{};
+    uint32_t compute_integrity_tag() const {
+        uint32_t h = integrity::g_cookie;
+        h = integrity::mix_ptr(h, reinterpret_cast<uintptr_t>(this));
+        h = integrity::mix_ptr(h, static_cast<uintptr_t>(head_));
+        h = integrity::mix_ptr(h, static_cast<uintptr_t>(used_));
+        h = integrity::mix_ptr(h, static_cast<uintptr_t>(high_water_));
+        return integrity::finish(h);
+    }
+    void seal_integrity() { integrity_tag_ = compute_integrity_tag(); }
+    void verify_or_seal_integrity() {
+        if (head_ >= Capacity || used_ > Capacity || high_water_ > Capacity) {
+            detail::integrity_fault(FaultKind::control_block_corrupt, nullptr);
+        }
+        if (integrity_tag_ == 0u) {
+            seal_integrity();
+            return;
+        }
+        if (compute_integrity_tag() != integrity_tag_) {
+            detail::integrity_fault(FaultKind::control_block_corrupt, nullptr);
+        }
+    }
+#endif
     Result send_locked(const T& value, detail::Critical& lock) {
         if (auto* t = receivers_.best()) {
             // A blocked receiver's stack remains alive. Copy before making it ready.
@@ -35,6 +62,9 @@ template<class T, size_t Capacity> class Queue {
         detail::publish_ready(this,1,lock);
 #endif
         if (used_ > high_water_) high_water_ = used_;
+#if RTOS_INTEGRITY_CHECK
+        seal_integrity();
+#endif
         return Result::ok;
     }
     Result receive_locked(T& output, detail::Critical& lock) {
@@ -49,6 +79,9 @@ template<class T, size_t Capacity> class Queue {
             senders_.complete(*t, Result::ok);
             lock.changed();
         }
+#if RTOS_INTEGRITY_CHECK
+        seal_integrity();
+#endif
         return Result::ok;
     }
 public:
@@ -58,6 +91,9 @@ public:
     /// Copy a value or wait for space; timeout covers admission, not later processing.
     Result send(const T& value, Tick timeout = NoWait) {
         detail::Critical lock;
+#if RTOS_INTEGRITY_CHECK
+        verify_or_seal_integrity();
+#endif
         if (!detail::calling_thread()) return Result::context;
         if (timeout > MaxWait) return Result::invalid;
         auto result = send_locked(value, lock);
@@ -70,6 +106,9 @@ public:
     /// Receive one value; empty, timeout and invalid/context failures leave output unchanged.
     Result receive(T& output, Tick timeout = NoWait) {
         detail::Critical lock;
+#if RTOS_INTEGRITY_CHECK
+        verify_or_seal_integrity();
+#endif
         if (!detail::calling_thread()) return Result::context;
         if (timeout > MaxWait) return Result::invalid;
         auto result = receive_locked(output, lock);
@@ -88,12 +127,18 @@ public:
     /// ISR-only bounded copy; never wait and report full explicitly.
     Result try_send_from_isr(const T& value) {
         detail::Critical lock;
+#if RTOS_INTEGRITY_CHECK
+        verify_or_seal_integrity();
+#endif
         if (!detail::interrupt_context() || !detail::synchronization_running()) return Result::context;
         return send_locked(value, lock);
     }
     /// ISR-only receive; empty preserves output. The current BSP must supply dispatch.
     Result try_receive_from_isr(T& output) {
         detail::Critical lock;
+#if RTOS_INTEGRITY_CHECK
+        verify_or_seal_integrity();
+#endif
         if (!detail::interrupt_context() || !detail::synchronization_running()) return Result::context;
         return receive_locked(output, lock);
     }

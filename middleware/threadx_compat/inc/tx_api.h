@@ -107,6 +107,7 @@ typedef struct TX_THREAD_STRUCT {
     ULONG                     tx_thread_suspend_info;
     TX_TIMER_INTERNAL         tx_thread_timer;
     VOID                     *tx_thread_nx_extension;
+    INT                       bsd_errno;
     alignas(8) unsigned char  tx_thread_backend[256];
 } TX_THREAD;
 
@@ -121,6 +122,7 @@ typedef struct TX_TIMER_STRUCT {
     UINT                      tx_timer_active;
     struct TX_TIMER_STRUCT   *tx_timer_created_next;
     struct TX_TIMER_STRUCT   *tx_timer_created_previous;
+    TX_TIMER_INTERNAL         tx_timer_internal;
     VOID                     *tx_timer_nx_extension;
 } TX_TIMER;
 
@@ -148,6 +150,8 @@ typedef struct TX_EVENT_FLAGS_GROUP_STRUCT {
     ULONG                     tx_event_flags_group_id;
     TX_NAME_CONST CHAR       *tx_event_flags_group_name;
     ULONG                     tx_event_flags_group_current;
+    TX_THREAD                *tx_event_flags_group_suspension_list;
+    ULONG                     tx_event_flags_group_suspended_count;
     struct TX_EVENT_FLAGS_GROUP_STRUCT *tx_event_flags_group_created_next;
     struct TX_EVENT_FLAGS_GROUP_STRUCT *tx_event_flags_group_created_previous;
     alignas(8) unsigned char  tx_event_flags_backend[192];
@@ -200,7 +204,7 @@ typedef struct TX_BYTE_POOL_STRUCT {
 TX_THREAD **tx_nexrt_tls_current_ptr(void);
 #define _tx_thread_current_ptr (*tx_nexrt_tls_current_ptr())
 #else
-extern TX_THREAD * volatile   _tx_thread_current_ptr;
+extern TX_THREAD *            _tx_thread_current_ptr;
 #endif
 extern TX_THREAD *            _tx_thread_created_ptr;
 extern volatile ULONG         _tx_thread_created_count;

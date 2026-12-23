@@ -35,6 +35,8 @@ internal static class Program
                     return TraceXTool.ConvertCommand(options);
                 case "tracex-inspect":
                     return TraceXTool.InspectCommand(options);
+                case "coverage":
+                    return await CoverageTool.RunCommand(options);
                 case "static-contract":
                     await CheckContract(Required(options, "cxx"), Required(options, "nm"),
                         Required(options, "source-root"), Required(options, "build-dir"),
@@ -45,6 +47,7 @@ internal static class Program
                     Uf2Builder.Check();
                     EspImageBuilder.Check();
                     TraceXTool.Check();
+                    CoverageTool.Check();
                     SelfTest();
                     return 0;
                 default: throw new ArgumentException($"Unknown command: {args[0]}");

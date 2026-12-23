@@ -616,6 +616,8 @@ UINT tx_timer_create(TX_TIMER* t, TX_NAME_CONST CHAR* name_ptr,
     t->tx_timer_name = name_ptr ? name_ptr : "timer";
     t->tx_timer_expiration_function = fn;
     t->tx_timer_expiration_input = input;
+    t->tx_timer_internal.tx_timer_internal_timeout_function = fn;
+    t->tx_timer_internal.tx_timer_internal_timeout_param = input;
     t->tx_timer_initial_ticks = initial_ticks;
     t->tx_timer_reschedule_ticks = reschedule_ticks;
     t->tx_timer_remaining_ticks = initial_ticks;
@@ -670,9 +672,12 @@ VOID tx_nexrt_timer_tick(ULONG elapsed_ticks) {
                 t->tx_timer_active = 0u;
                 t->tx_timer_remaining_ticks = 0u;
             }
-            if (t->tx_timer_expiration_function) {
+            VOID (*cb)(ULONG) = t->tx_timer_internal.tx_timer_internal_timeout_function
+                                    ? t->tx_timer_internal.tx_timer_internal_timeout_function
+                                    : t->tx_timer_expiration_function;
+            if (cb) {
                 g_current_timer_ext = __atomic_load_n(&t->tx_timer_nx_extension, __ATOMIC_ACQUIRE);
-                t->tx_timer_expiration_function(t->tx_timer_expiration_input);
+                cb(t->tx_timer_internal.tx_timer_internal_timeout_param);
                 g_current_timer_ext = nullptr;
             }
         } else {

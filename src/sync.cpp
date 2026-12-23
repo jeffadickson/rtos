@@ -20,7 +20,30 @@ void publish_ready(const void* object, uint32_t bits, Critical& lock) {
 }
 #endif
 
+#if RTOS_INTEGRITY_CHECK
+static void verify_queue_links(const Thread* first, const Thread* last, size_t count) {
+    if ((count == 0u) != (first == nullptr && last == nullptr)) {
+        integrity_fault(FaultKind::control_block_corrupt, nullptr);
+    }
+    size_t walked = 0u;
+    const Thread* prev = nullptr;
+    for (auto* t = first; t; t = t->wait.next) {
+        ++walked;
+        if (walked > count || walked > RTOS_MAX_THREADS) {
+            integrity_fault(FaultKind::control_block_corrupt, t);
+        }
+        prev = t;
+    }
+    if (walked != count || prev != last) {
+        integrity_fault(FaultKind::control_block_corrupt, nullptr);
+    }
+}
+#endif
+
 Thread* WaitQueue::best() const {
+#if RTOS_INTEGRITY_CHECK
+    verify_queue_links(first_, last_, count_);
+#endif
     // Enrollment order is stable; strict '>' preserves FIFO among equal priorities.
     Thread* chosen = nullptr;
     for (auto* t = first_; t; t = t->wait.next) {
@@ -32,6 +55,9 @@ Thread* WaitQueue::best() const {
 }
 
 Result WaitQueue::wait(Tick timeout, void* data, uint32_t mask, uint8_t flags) {
+#if RTOS_INTEGRITY_CHECK
+    verify_queue_links(first_, last_, count_);
+#endif
     // Caller holds Critical across enrollment and ECALL: no wakeup can be lost
     // between testing availability, publishing this node and becoming blocked.
     auto* t = calling_thread();
@@ -68,6 +94,9 @@ Result WaitQueue::wait(Tick timeout, void* data, uint32_t mask, uint8_t flags) {
 }
 
 void WaitQueue::complete(Thread& t, Result result) {
+#if RTOS_INTEGRITY_CHECK
+    verify_queue_links(first_, last_, count_);
+#endif
     // Remove every enrollment/payload link before waking. Queue senders may point
     // into a suspended stack; no later timeout or handoff may reuse that pointer.
     if (t.wait.queue != this) return;

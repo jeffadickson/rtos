@@ -6,7 +6,7 @@
 #include "tx_api.h"
 
 /* Standard ThreadX debugger/viewer awareness globals (OpenOCD, J-Link, GDB). */
-TX_THREAD * volatile _tx_thread_current_ptr = (TX_THREAD *)0;
+TX_THREAD *          _tx_thread_current_ptr = (TX_THREAD *)0;
 TX_THREAD *          _tx_thread_created_ptr = (TX_THREAD *)0;
 volatile ULONG       _tx_thread_created_count = 0u;
 volatile ULONG       _tx_thread_system_state = 0u;

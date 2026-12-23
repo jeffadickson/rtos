@@ -107,6 +107,11 @@ struct Thread {
     uint64_t budget_cycles{};
     uint64_t slice_cycles{};
 #endif
+#if RTOS_INTEGRITY_CHECK
+    /// Boot-cookie-mangled copy of entry and keyed integrity tag for control-block verification.
+    uintptr_t mangled_entry{};
+    uint32_t integrity_tag{};
+#endif
 };
 using BudgetFaultHook = void (*)(const Thread&, uint64_t used_cycles);
 #if RTOS_SYNC
@@ -177,7 +182,9 @@ enum class FaultKind : uint8_t {
     unhandled_trap = 3,
     clock_overrun = 4,
     irq_fault = 5,
-    kernel_invariant = 6
+    kernel_invariant = 6,
+    control_block_corrupt = 7,
+    pointer_corrupt = 8
 };
 /// Diagnostic record captured by the kernel immediately before halting.
 struct FaultReport {

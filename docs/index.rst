@@ -25,6 +25,7 @@ worst-case execution time, or hardware validation.
    multicore-boards
    hercules-rm57l
    threadx-ecosystem
+   integrity-posix-coverage
    ipc-stress
    host-memory
    evidence

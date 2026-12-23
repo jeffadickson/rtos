@@ -9,6 +9,9 @@
 #include <stddef.h>
 #include <stdint.h>
 #include "rtos_sync.hpp"
+#if RTOS_INTEGRITY_CHECK
+#include "rtos_integrity.hpp"
+#endif
 
 namespace rtos {
 
@@ -39,6 +42,36 @@ class FixedPool {
     uint32_t invalid_frees_{};
     bool initialized_{};
     detail::WaitQueue waiters_;
+#if RTOS_INTEGRITY_CHECK
+    uint32_t integrity_tag_{};
+
+    uint32_t compute_integrity_tag() const {
+        uint32_t h = integrity::g_cookie;
+        h = integrity::mix_ptr(h, reinterpret_cast<uintptr_t>(this));
+        h = integrity::mix_ptr(h, static_cast<uintptr_t>(free_count_));
+        h = integrity::mix_ptr(h, static_cast<uintptr_t>(high_water_));
+        h = integrity::mix32(h, initialized_ ? 1u : 0u);
+        if (initialized_) {
+            for (size_t i = 0; i < free_count_ && i < Count; ++i) {
+                h = integrity::mix32(h, free_stack_[i]);
+            }
+        }
+        return integrity::finish(h);
+    }
+    void seal_integrity() { integrity_tag_ = compute_integrity_tag(); }
+    void verify_or_seal_integrity() {
+        if (free_count_ > Count || high_water_ > Count) {
+            detail::integrity_fault(FaultKind::control_block_corrupt, nullptr);
+        }
+        if (integrity_tag_ == 0u) {
+            seal_integrity();
+            return;
+        }
+        if (compute_integrity_tag() != integrity_tag_) {
+            detail::integrity_fault(FaultKind::control_block_corrupt, nullptr);
+        }
+    }
+#endif
 
     void ensure_init() {
         if (initialized_) return;
@@ -48,6 +81,9 @@ class FixedPool {
         }
         free_count_ = Count;
         initialized_ = true;
+#if RTOS_INTEGRITY_CHECK
+        seal_integrity();
+#endif
     }
 
     void* pop_locked() {
@@ -61,6 +97,9 @@ class FixedPool {
         in_use_[idx] = true;
         const size_t used = Count - free_count_;
         if (used > high_water_) high_water_ = used;
+#if RTOS_INTEGRITY_CHECK
+        seal_integrity();
+#endif
         return &storage_[size_t(idx) * kStride];
     }
 
@@ -91,6 +130,9 @@ class FixedPool {
             in_use_[idx] = false;
             free_stack_[free_count_++] = static_cast<uint16_t>(idx);
         }
+#if RTOS_INTEGRITY_CHECK
+        seal_integrity();
+#endif
         return Result::ok;
     }
 
@@ -103,6 +145,9 @@ public:
     Result allocate(void*& out_block, Tick timeout = NoWait) {
         out_block = nullptr;
         detail::Critical _;
+#if RTOS_INTEGRITY_CHECK
+        verify_or_seal_integrity();
+#endif
         if (!detail::calling_thread()) return Result::context;
         if (timeout > MaxWait) return Result::invalid;
         if (!free_count_ && timeout) {
@@ -127,6 +172,9 @@ public:
     Result try_allocate_from_isr(void*& out_block) {
         out_block = nullptr;
         detail::Critical _;
+#if RTOS_INTEGRITY_CHECK
+        verify_or_seal_integrity();
+#endif
         if (!detail::interrupt_context() || !detail::synchronization_running()) return Result::context;
         if (void* p = pop_locked()) {
             out_block = p;
@@ -147,6 +195,9 @@ public:
     /// Return a block from thread context; rejects null, misaligned, out-of-range, or double-free!
     Result release(void* ptr) {
         detail::Critical lock;
+#if RTOS_INTEGRITY_CHECK
+        verify_or_seal_integrity();
+#endif
         if (!detail::calling_thread()) return Result::context;
         return release_locked(ptr, lock);
     }
@@ -159,6 +210,9 @@ public:
     /// Non-blocking ISR release; wakes waiting thread via deferred reschedule.
     Result release_from_isr(void* ptr) {
         detail::Critical lock;
+#if RTOS_INTEGRITY_CHECK
+        verify_or_seal_integrity();
+#endif
         if (!detail::interrupt_context() || !detail::synchronization_running()) return Result::context;
         return release_locked(ptr, lock);
     }

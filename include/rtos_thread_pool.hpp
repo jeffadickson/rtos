@@ -84,6 +84,9 @@ public:
         auto& t = slots_[h.slot];
         if (t.state == State::finished || t.state == State::quarantined) return Result::invalid;
         t.priority = priority;
+#if RTOS_INTEGRITY_CHECK
+        detail::integrity_reseal_thread(t);
+#endif
         Mutex::priority_changed(t);
         lock.changed();
         return Result::ok;

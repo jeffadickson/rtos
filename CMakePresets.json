@@ -1098,6 +1098,50 @@
         "RTOS_USBX": "ON",
         "RTOS_NETXDUO": "ON"
       }
+    },
+    {
+      "name": "rm57l-posix",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/rm57l-posix",
+      "toolchainFile": "${sourceDir}/cmake/hercules-rm57l-toolchain.cmake",
+      "cacheVariables": {
+        "RTOS_TARGET_ID": "hercules-rm57l",
+        "RTOS_CPU_COUNT": "1",
+        "RTOS_MULTIPROCESSING": "up",
+        "RTOS_APPLICATION": "examples/posix_integrity_suite.cpp",
+        "CMAKE_BUILD_TYPE": "MinSizeRel",
+        "RTOS_BUILD_FIRMWARE": "ON",
+        "RTOS_MAX_THREADS": "12",
+        "RTOS_TICK_HZ": "1000",
+        "RTOS_IDLE_STACK_BYTES": "1024",
+        "RTOS_BOOT_STACK_BYTES": "4096",
+        "RTOS_HW_PROTECT": "ON",
+        "RTOS_BUDGET_WATCHDOG": "ON",
+        "RTOS_METRICS": "ON",
+        "RTOS_STACK_GUARD": "ON",
+        "RTOS_ROUND_ROBIN": "ON",
+        "RTOS_SYNC": "ON",
+        "RTOS_ETHERNET": "ON",
+        "RTOS_WEB": "OFF",
+        "RTOS_TRACE": "ON",
+        "RTOS_INTEGRITY_CHECK": "ON",
+        "RTOS_POSIX_PTHREADS": "ON",
+        "RTOS_FILEX": "ON",
+        "RTOS_NETXDUO": "ON",
+        "RTOS_NETXDUO_BSD": "ON"
+      }
+    },
+    {
+      "name": "host-coverage",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/host-coverage",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "CMAKE_C_COMPILER": "gcc",
+        "CMAKE_CXX_COMPILER": "g++",
+        "RTOS_SIMULATION": "OFF",
+        "RTOS_HOST_COVERAGE": "ON"
+      }
     }
   ],
   "buildPresets": [
@@ -1179,7 +1223,9 @@
     { "name": "rm57l-flight", "configurePreset": "rm57l-flight" },
     { "name": "rm57l-full", "configurePreset": "rm57l-full" },
     { "name": "rm57l-threadx", "configurePreset": "rm57l-threadx" },
-    { "name": "imxrt1180-cm7-threadx", "configurePreset": "imxrt1180-cm7-threadx" }
+    { "name": "imxrt1180-cm7-threadx", "configurePreset": "imxrt1180-cm7-threadx" },
+    { "name": "rm57l-posix", "configurePreset": "rm57l-posix" },
+    { "name": "host-coverage", "configurePreset": "host-coverage" }
   ],
   "testPresets": [
     { "name": "host-asan", "configurePreset": "host-asan", "output": { "outputOnFailure": true } },

@@ -228,7 +228,19 @@ UINT tx_thread_priority_change(TX_THREAD* t, UINT new_priority, UINT* old_priori
     return TX_SUCCESS;
 }
 
-UINT tx_thread_relinquish(VOID) { sched_yield(); return TX_SUCCESS; }
+static inline void maybe_exit_if_terminating(void) {
+    TX_THREAD* self = tls_self;
+    if (self && __atomic_load_n(&impl_of(self)->exiting, __ATOMIC_ACQUIRE)) {
+        self->tx_thread_state = TX_TERMINATED;
+        pthread_exit(nullptr);
+    }
+}
+
+UINT tx_thread_relinquish(VOID) {
+    maybe_exit_if_terminating();
+    sched_yield();
+    return TX_SUCCESS;
+}
 UINT tx_thread_reset(TX_THREAD* t) { return t ? TX_SUCCESS : TX_THREAD_ERROR; }
 
 UINT tx_thread_resume(TX_THREAD* t) {
@@ -244,11 +256,13 @@ UINT tx_thread_resume(TX_THREAD* t) {
 
 UINT tx_thread_sleep(ULONG timer_ticks) {
     ensure_tick_started();
+    maybe_exit_if_terminating();
     if (timer_ticks == 0u) { sched_yield(); return TX_SUCCESS; }
     struct timespec ts{};
     ts.tv_sec = static_cast<time_t>(timer_ticks / TX_TIMER_TICKS_PER_SECOND);
     ts.tv_nsec = static_cast<long>((timer_ticks % TX_TIMER_TICKS_PER_SECOND) * (1000000000L / TX_TIMER_TICKS_PER_SECOND));
     nanosleep(&ts, nullptr);
+    maybe_exit_if_terminating();
     return TX_SUCCESS;
 }
 
@@ -265,6 +279,7 @@ UINT tx_thread_suspend(TX_THREAD* t) {
         im->abort_wait = false;
     }
     pthread_mutex_unlock(&im->mtx);
+    maybe_exit_if_terminating();
     return TX_SUCCESS;
 }
 
@@ -279,6 +294,10 @@ UINT tx_thread_terminate(TX_THREAD* t) {
     pthread_mutex_lock(&g_sys_mtx);
     if (im->wait_cv) pthread_cond_broadcast(im->wait_cv);
     pthread_mutex_unlock(&g_sys_mtx);
+    if (im->started && !im->joined && !pthread_equal(im->th, pthread_self())) {
+        pthread_join(im->th, nullptr);
+        im->joined = true;
+    }
     return TX_SUCCESS;
 }
 
@@ -323,6 +342,7 @@ UINT tx_mutex_delete(TX_MUTEX* m) {
 }
 
 UINT tx_mutex_get(TX_MUTEX* m, ULONG wait_option) {
+    maybe_exit_if_terminating();
     if (!m || m->tx_mutex_id != TX_MUTEX_ID) return TX_MUTEX_ERROR;
     auto* pm = reinterpret_cast<pthread_mutex_t*>(m->tx_mutex_backend);
     int rc;
@@ -340,6 +360,7 @@ UINT tx_mutex_get(TX_MUTEX* m, ULONG wait_option) {
 }
 
 UINT tx_mutex_put(TX_MUTEX* m) {
+    maybe_exit_if_terminating();
     if (!m || m->tx_mutex_id != TX_MUTEX_ID) return TX_MUTEX_ERROR;
     if (m->tx_mutex_ownership_count == 0u) return TX_NOT_OWNED;
     m->tx_mutex_ownership_count--;
@@ -435,6 +456,7 @@ UINT tx_event_flags_delete(TX_EVENT_FLAGS_GROUP* g) {
 }
 
 UINT tx_event_flags_get(TX_EVENT_FLAGS_GROUP* g, ULONG req, UINT opt, ULONG* actual, ULONG wait_option) {
+    maybe_exit_if_terminating();
     if (!g || g->tx_event_flags_group_id != TX_EVENT_FLAGS_ID || !actual) return TX_GROUP_ERROR;
     const bool all = (opt == TX_AND || opt == TX_AND_CLEAR);
     const bool clr = (opt == TX_OR_CLEAR || opt == TX_AND_CLEAR);
@@ -555,6 +577,8 @@ UINT tx_timer_create(TX_TIMER* t, TX_NAME_CONST CHAR* name_ptr,
     t->tx_timer_name = name_ptr ? name_ptr : "timer";
     t->tx_timer_expiration_function = fn;
     t->tx_timer_expiration_input = input;
+    t->tx_timer_internal.tx_timer_internal_timeout_function = fn;
+    t->tx_timer_internal.tx_timer_internal_timeout_param = input;
     t->tx_timer_initial_ticks = initial_ticks;
     t->tx_timer_reschedule_ticks = reschedule_ticks;
     t->tx_timer_remaining_ticks = initial_ticks;
@@ -608,8 +632,10 @@ VOID tx_nexrt_timer_tick(ULONG elapsed) {
         if (elapsed >= t->tx_timer_remaining_ticks) {
             t->tx_timer_remaining_ticks = t->tx_timer_reschedule_ticks;
             if (t->tx_timer_reschedule_ticks == 0u) t->tx_timer_active = 0u;
-            cb[fire] = t->tx_timer_expiration_function;
-            arg[fire] = t->tx_timer_expiration_input;
+            cb[fire] = t->tx_timer_internal.tx_timer_internal_timeout_function
+                           ? t->tx_timer_internal.tx_timer_internal_timeout_function
+                           : t->tx_timer_expiration_function;
+            arg[fire] = t->tx_timer_internal.tx_timer_internal_timeout_param;
             ext[fire] = __atomic_load_n(&t->tx_timer_nx_extension, __ATOMIC_ACQUIRE);
             fire++;
         } else {

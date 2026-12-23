@@ -55,6 +55,10 @@ struct PollRequest { const PollSource* sources; size_t count; size_t& selected; 
 extern WaitQueue poll_waiters;
 void publish_ready(const void* object, uint32_t bits, Critical&);
 #endif
+#if RTOS_INTEGRITY_CHECK
+[[noreturn]] void integrity_fault(FaultKind kind, const Thread* culprit = nullptr);
+void integrity_reseal_thread(Thread& t);
+#endif
 void expire_wait(Thread&,Tick);
 void abandon_wait(Thread&);
 }

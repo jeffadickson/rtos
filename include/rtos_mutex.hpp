@@ -19,6 +19,12 @@ class Mutex {
     bool faulted_{};
     bool invalid_policy_{};
     uint8_t ceiling_{}; // Zero keeps pure inheritance.
+#if RTOS_INTEGRITY_CHECK
+    uint32_t integrity_tag_{};
+    uint32_t compute_integrity_tag() const;
+    void seal_integrity();
+    void verify_or_seal_integrity();
+#endif
     void attach(Thread&);
     void detach();
     static void changed(void*);
